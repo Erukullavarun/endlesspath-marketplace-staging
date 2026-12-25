@@ -76,3 +76,18 @@ in an API response.
    sitemap/robots/canonical review, Google Search Console ownership/submission.
 
 No live payments, paid subscriptions or real customer messages have been activated.
+
+## Message Central SMS pilot
+For the approved no-cost VerifyNow test, store `MC_AUTH_TOKEN` solely as a
+hosting secret, and configure `OTP_SMS_PROVIDER=messagecentral`, `OTP_MODE=sms`,
+a strong separate `OTP_SIGNING_SECRET`, and the authorized Indian mobile number
+in `OTP_STAGING_ALLOWED_PHONE`. In protected staging only, set
+`OTP_STAGING_PILOT_EMAIL` to the dedicated test account email to avoid locking
+out existing fictional QA or administrator accounts. When the pilot email is
+set, only that account is challenged; this is not production authentication.
+Production ignores that pilot setting and requires OTP as configured for all users.
+The provider generates the six-digit OTP; the application stores its
+verification ID, expiry, and bounded attempts. Only the provider's completed
+verification allows a session. No OTP, auth token or actual recipient is logged.
+Provider credits are finite; do not enable public delivery or top up during this
+pilot. Remove the OTP pilot account or anonymize its phone once testing finishes.
