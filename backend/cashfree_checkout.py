@@ -7,6 +7,8 @@ from bson import ObjectId
 from pymongo.errors import DuplicateKeyError
 from cashfree_sandbox import paise
 import secrets
+import os
+from urllib.parse import urlsplit
 
 PLAN={"monthly":9900,"yearly":119900}
 class CheckoutRequest(BaseModel):
@@ -36,7 +38,7 @@ async def create_checkout(db,gateway,data,user):
         record={"_id":key,"user_id":user["sub"],"kind":data.kind,"request":payload,"status":"created","created_at":now().isoformat(),"reference":ObjectId()}
         if data.kind=="booking":
             svc=await db.services.find_one({"_id":oid(data.service_id or "")})
-            if not svc:raise HTTPException(404,"Service unavailable")
+            if not svc or not svc.get("is_active",True):raise HTTPException(404,"Service unavailable")
             if not await db.provider_profiles.find_one({"user_id":svc["provider_id"],"status":"approved"}):raise HTTPException(409,"Provider unavailable")
             try:
                 dt=datetime.fromisoformat((data.scheduled_date or "").replace("Z","+00:00"))
@@ -51,7 +53,14 @@ async def create_checkout(db,gateway,data,user):
         record["customer_details"]={"customer_id":user["sub"],"customer_name":customer["full_name"],"customer_email":customer["email"],"customer_phone":customer["phone"]}
         try:await db.cashfree_orders.insert_one(record)
         except DuplicateKeyError:raise HTTPException(409,"Checkout is being prepared; retry")
-    order=await gateway.create_order({"order_id":key,"order_amount":record["amount_paise"]/100,"order_currency":"INR","customer_details":record["customer_details"]},str(data.request_id))
+    order_payload={"order_id":key,"order_amount":record["amount_paise"]/100,"order_currency":"INR","customer_details":record["customer_details"]}
+    notify=os.getenv("CASHFREE_SANDBOX_WEBHOOK_URL","")
+    if notify:
+        u=urlsplit(notify)
+        if u.scheme!="https" or not u.hostname or u.path!="/api/cashfree/webhook" or u.query or u.fragment or u.username:
+            raise HTTPException(503,"Sandbox webhook URL is invalid")
+        order_payload["order_meta"]={"notify_url":notify}
+    order=await gateway.create_order(order_payload,str(data.request_id))
     if order.get("order_id")!=key or not order.get("payment_session_id"):raise HTTPException(502,"Checkout session not returned")
     await db.cashfree_orders.update_one({"_id":key},{"$set":{"session":order["payment_session_id"]}})
     return {"order_id":key,"payment_session_id":order["payment_session_id"],"mode":"sandbox"}
@@ -63,7 +72,11 @@ async def confirm_checkout(db,gateway,key,user):
     if record["status"]=="fulfilled":return result
     remote=await gateway.get_order(key)
     if remote.get("order_id")!=key:raise HTTPException(502,"Order not confirmed")
-    if remote.get("order_status")!="PAID":return {"status":"pending","kind":record["kind"]}
+    remote_status=remote.get("order_status")
+    if remote_status in ("EXPIRED","TERMINATED"):
+        await db.cashfree_orders.update_one({"_id":key,"status":"created"},{"$set":{"status":"closed"}})
+        return {"status":"expired","kind":record["kind"]}
+    if remote_status!="PAID":return {"status":"pending","kind":record["kind"]}
     if remote.get("order_currency")!="INR" or paise(remote.get("order_amount"))!=record["amount_paise"]:raise HTTPException(409,"Order needs manual review")
     stamp=now()
     if record["kind"]=="booking":

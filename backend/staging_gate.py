@@ -25,7 +25,9 @@ def install_staging_gate(app):
     @app.middleware("http")
     async def private_review(request: Request, call_next):
         path = request.url.path
-        if path == "/healthz":
+        # The only provider callback must remain reachable; it authenticates itself
+        # and reconciles against the sandbox API before any write.
+        if path == "/healthz" or (path=="/api/cashfree/webhook" and request.method=="POST"):
             return await call_next(request)
         if request.method == "POST" and path == "/__review":
             try:

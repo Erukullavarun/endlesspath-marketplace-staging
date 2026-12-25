@@ -51,9 +51,9 @@ export const AuthProvider = ({ children }) => {
     axios.defaults.headers.common.Authorization = `Bearer ${token}`;
     fetchUser();
   }, [fetchUser]);
-  const login = async (email, password) => {
-    const response = await axios.post(`${API}/auth/login`, { email, password });
-    const { access_token, user: userData } = response.data;
+  const acceptSession = (data) => {
+    const { access_token, user: userData } = data;
+    if (!access_token || !userData) throw new Error('Login session is incomplete');
     sessionToken.current = access_token;
     localStorage.setItem('token', access_token);
     axios.defaults.headers.common.Authorization = `Bearer ${access_token}`;
@@ -61,7 +61,15 @@ export const AuthProvider = ({ children }) => {
     setLoading(false);
     return userData;
   };
+  const login = async (email, password) => {
+    const {data} = await axios.post(`${API}/auth/login`, { email, password });
+    return data.otp_required ? data : acceptSession(data);
+  };
+  const confirmOtp = async (challenge_id, code) => {
+    const {data} = await axios.post(`${API}/auth/otp/verify`, { challenge_id, code });
+    return acceptSession(data);
+  };
   const register = async (userData) => (await axios.post(`${API}/auth/register`, userData)).data;
-  return <AuthContext.Provider value={{user, loading, login, register, logout, refetchUser: fetchUser}}>{children}</AuthContext.Provider>;
+  return <AuthContext.Provider value={{user, loading, login, confirmOtp, register, logout, refetchUser: fetchUser}}>{children}</AuthContext.Provider>;
 };
 export { API };

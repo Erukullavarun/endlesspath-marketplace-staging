@@ -115,7 +115,11 @@ export const ProviderDashboard = () => {
 export const ProviderServices = () => {
   const [services, setServices] = useState([]);
   const [categories, setCategories] = useState([]);
+  const [catalogueLoading,setCatalogueLoading]=useState(true);
+  const [catalogueError,setCatalogueError]=useState('');
+  const [categoriesError,setCategoriesError]=useState('');
   const [createOpen, setCreateOpen] = useState(false);
+  const [editing, setEditing] = useState(null);
   const [formData, setFormData] = useState({
     title: '',
     description: '',
@@ -131,33 +135,37 @@ export const ProviderServices = () => {
   }, []);
 
   const fetchServices = async () => {
+    setCatalogueLoading(true);setCatalogueError('');
     try {
       const response = await axios.get(`${API}/services/provider/me`);
       setServices(response.data);
     } catch (error) {
-      console.error('Failed to fetch services:', error);
-    }
+      setCatalogueError('Unable to retrieve your services. Please try again.');
+    } finally {setCatalogueLoading(false);}
   };
 
   const fetchCategories = async () => {
+    setCategoriesError('');
     try {
       const response = await axios.get(`${API}/categories`);
       setCategories(response.data);
     } catch (error) {
-      console.error('Failed to fetch categories:', error);
+      setCategoriesError('Categories unavailable. Try again before creating a service.');
     }
   };
 
   const handleCreate = async (e) => {
     e.preventDefault();
     try {
-      await axios.post(`${API}/services`, formData);
-      toast.success('Service created successfully!');
+      if (editing) await axios.put(`${API}/services/${editing}`, formData);
+      else await axios.post(`${API}/services`, formData);
+      toast.success(editing?'Service updated':'Service created successfully!');
+      setEditing(null);
       setCreateOpen(false);
       fetchServices();
       setFormData({ title: '', description: '', category_id: '', price: 0, duration_minutes: 60, location: 'Vijayawada' });
     } catch (error) {
-      toast.error(error.response?.data?.detail || 'Failed to create service');
+      toast.error(error.response?.data?.detail || 'Failed to save service');
     }
   };
 
@@ -166,7 +174,7 @@ export const ProviderServices = () => {
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex justify-between items-center mb-8">
           <h1 className="text-4xl font-heading font-bold gradient-text">My Services</h1>
-          <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+          <Dialog open={createOpen} onOpenChange={open=>{setCreateOpen(open);if(!open){setEditing(null);setFormData({title:'',description:'',category_id:'',price:0,duration_minutes:60,location:'Vijayawada'});}}}>
             <DialogTrigger asChild>
               <Button data-testid="add-service-btn" className="btn-primary">
                 <Plus className="mr-2" size={20} /> Add Service
@@ -174,9 +182,10 @@ export const ProviderServices = () => {
             </DialogTrigger>
             <DialogContent className="bg-slate-900 border-slate-800 max-w-2xl">
               <DialogHeader>
-                <DialogTitle className="text-white">Create New Service</DialogTitle>
+                <DialogTitle className="text-white">{editing?'Edit Service':'Create New Service'}</DialogTitle>
               </DialogHeader>
               <form onSubmit={handleCreate} className="space-y-4 mt-4">
+                {categoriesError && <div role="alert" className="text-amber-300"><p>{categoriesError}</p><button type="button" onClick={fetchCategories} className="underline">Retry categories</button></div>}
                 <div>
                   <label className="text-slate-300 text-sm mb-2 block">Service Title</label>
                   <Input
@@ -247,14 +256,16 @@ export const ProviderServices = () => {
                   />
                 </div>
                 <Button type="submit" data-testid="create-service-btn" className="w-full btn-primary">
-                  Create Service
+                  {editing?'Save Changes':'Create Service'}
                 </Button>
               </form>
             </DialogContent>
           </Dialog>
         </div>
 
-        {services.length === 0 ? (
+        {catalogueLoading ? <div className="glass-card p-12 text-center" role="status">Loading your services…</div> :
+        catalogueError ? <div role="alert" className="glass-card p-12 text-center"><p>{catalogueError}</p><Button className="btn-secondary mt-3" onClick={fetchServices}>Retry</Button></div> :
+        services.length === 0 ? (
           <div className="glass-card p-12 text-center">
             <p className="text-slate-400 text-lg">No services yet. Create your first service!</p>
           </div>
@@ -274,6 +285,11 @@ export const ProviderServices = () => {
                       <span>{service.rating.toFixed(1)} ({service.reviews_count} reviews)</span>
                     </div>
                   )}
+                </div>
+                <p className="text-xs text-slate-400 mt-3">{service.is_active===false?'Paused':'Published'}</p>
+                <div className="flex gap-2 mt-3">
+                  <Button className="btn-secondary" onClick={()=>{setEditing(service.id);setFormData({title:service.title,description:service.description,category_id:service.category_id,price:service.price,duration_minutes:service.duration_minutes,location:service.location});setCreateOpen(true);}}>Edit</Button>
+                  <Button className="btn-secondary" onClick={async()=>{try{await axios.patch(`${API}/services/${service.id}/visibility`,{is_active:service.is_active===false});await fetchServices();toast.success('Listing visibility updated');}catch(e){toast.error('Could not update listing');}}}>{service.is_active===false?'Publish':'Pause'}</Button>
                 </div>
               </div>
             ))}

@@ -155,7 +155,7 @@ const ServiceCard = ({ service, user }) => {
     if(!scheduledDate||new Date(scheduledDate)<=new Date()){toast.error('Select a future booking time');return;}
     setLoading(true);
     try{const result=await newCashfreeCheckout({kind:'booking',service_id:service.id,scheduled_date:new Date(scheduledDate).toISOString(),notes,service_address:address});
-      toast.info(result.status==='paid'?'Sandbox payment confirmed; booking created':'Payment pending. Check My Bookings.');
+      toast.info(result.status==='paid'?'Sandbox payment confirmed; booking created':result.status==='expired'?'Checkout expired. Start a new booking checkout.':'Payment pending. Check My Bookings.');
       setBookingOpen(false);navigate('/customer/bookings');
     }catch(e){toast.error(apiErrorMessage(e,'Sandbox checkout unavailable'));}
     finally{setLoading(false);}

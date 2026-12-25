@@ -8,14 +8,17 @@ export const LoginPage = () => {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
-  const { login } = useAuth();
+  const [challenge, setChallenge] = useState(null);
+  const [otp, setOtp] = useState('');
+  const { login, confirmOtp } = useAuth();
   const navigate = useNavigate();
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setLoading(true);
     try {
-      const user = await login(email, password);
+      const user = challenge ? await confirmOtp(challenge.challenge_id, otp) : await login(email, password);
+      if (user.otp_required) { setChallenge(user); setPassword(''); return; }
       toast.success('Login successful!');
       if (user.role === 'customer') navigate('/customer/dashboard');
       else if (user.role === 'provider') navigate('/provider/dashboard');
@@ -32,6 +35,14 @@ export const LoginPage = () => {
       <div className="glass-card p-8 w-full max-w-md">
         <h2 className="text-3xl font-heading font-bold gradient-text mb-6">Welcome Back</h2>
         <form onSubmit={handleSubmit} className="space-y-4">
+          {challenge ? <div>
+            <label className="text-slate-300 text-sm mb-2 block" htmlFor="login-otp">Verification code</label>
+            <p className="text-sm text-slate-400 mb-3">Enter the six-digit code sent to {challenge.destination}. It expires in 5 minutes.</p>
+            <input id="login-otp" data-testid="login-otp-input" inputMode="numeric" autoComplete="one-time-code"
+              value={otp} onChange={e=>setOtp(e.target.value.replace(/[^0-9]/g,'').slice(0,6))}
+              pattern="[0-9]{6}" required className="w-full bg-slate-950 border border-slate-800 rounded-lg p-3 text-slate-200"/>
+            <button type="button" className="text-violet-400 mt-3" onClick={()=>{setChallenge(null);setOtp('');}}>Start sign-in again</button>
+          </div> : <>
           <div>
             <label className="text-slate-300 text-sm mb-2 block">Email</label>
             <div className="relative">
@@ -62,13 +73,14 @@ export const LoginPage = () => {
               />
             </div>
           </div>
+          </>}
           <button
             type="submit"
             data-testid="login-submit-btn"
             disabled={loading}
             className="w-full btn-primary"
           >
-            {loading ? 'Logging in...' : 'Login'}
+            {loading ? 'Please wait...' : challenge ? 'Verify code' : 'Login'}
           </button>
         </form>
         <p className="text-center text-slate-400 mt-6">

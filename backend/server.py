@@ -1,4 +1,4 @@
-from fastapi import FastAPI, APIRouter, HTTPException, Depends, status
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, status, Request
 from fastapi.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from dotenv import load_dotenv
@@ -8,6 +8,8 @@ import os
 import logging
 import razorpay
 import cashfree_sandbox
+import otp_login
+import cashfree_webhook
 from cashfree_checkout import CheckoutRequest, create_checkout, confirm_checkout
 import re
 import secrets
@@ -18,7 +20,7 @@ from typing import List, Optional
 
 from models import (
     UserRegister, UserLogin, UserResponse, UserRole, ProviderStatus, BookingStatus,
-    ServiceCategoryCreate, ServiceCategoryResponse, ServiceCreate, ServiceResponse,
+    ServiceCategoryCreate, ServiceCategoryResponse, ServiceCreate, ServiceResponse, ServiceVisibility,
     BookingCreate, BookingResponse, BookingStatusUpdate, ProviderLocationUpdate, ReviewCreate, ReviewResponse,
     SubscriptionCreate, SubscriptionResponse, PaymentCreate, PaymentResponse, PaymentStatus, PaymentVerify
 )
@@ -46,6 +48,8 @@ async def get_current_user(claims: dict = Depends(get_token_claims)):
     user = await db.users.find_one({"_id": document_id(claims["sub"])})
     if not user or not user.get("is_active", True):
         raise HTTPException(status_code=401, detail="Account unavailable")
+    if otp_login.mode() != "off" and claims.get("otp_verified") is not True:
+        raise HTTPException(status_code=401, detail="Verification required. Sign in again.")
     return {"sub": str(user["_id"]), "role": user["role"], "email": user["email"]}
 
 
@@ -116,6 +120,22 @@ async def login(credentials: UserLogin):
     if not user.get("is_active", True):
         raise HTTPException(status_code=403, detail="Account is inactive")
     
+    if otp_login.mode() != "off":
+        return await otp_login.begin(db,user)
+    return await login_session(user, otp_verified=False)
+
+@api_router.post("/auth/otp/verify")
+async def verify_login_otp(request: otp_login.VerifyLoginOTP):
+    if otp_login.mode() == "off":
+        raise HTTPException(503,"OTP verification is not configured")
+    user_id,channel = await otp_login.confirm(db,request)
+    user=await db.users.find_one({"_id":document_id(user_id)})
+    if not user or not user.get("is_active",True):
+        raise HTTPException(401,"Account unavailable")
+    await db.users.update_one({"_id":user["_id"]},{"$set":{channel+"_verified":True}})
+    return await login_session(user, otp_verified=True)
+
+async def login_session(user, otp_verified):
     provider_status = None
     if user["role"] == UserRole.PROVIDER:
         provider = await db.provider_profiles.find_one({"user_id": str(user["_id"])})
@@ -124,7 +144,8 @@ async def login(credentials: UserLogin):
     token_data = {
         "sub": str(user["_id"]),
         "email": user["email"],
-        "role": user["role"]
+        "role": user["role"],
+        "otp_verified": otp_verified
     }
     access_token = create_access_token(data=token_data)
     
@@ -189,10 +210,11 @@ async def create_category(
 @api_router.get("/categories", response_model=List[ServiceCategoryResponse])
 async def get_categories():
     categories = await db.categories.find({}).to_list(100)
+    approved=await db.provider_profiles.distinct("user_id",{"status":"approved"})
     result = []
     for cat in categories:
         cat_id = str(cat["_id"])
-        service_count = await db.services.count_documents({"category_id": cat_id})
+        service_count = await db.services.count_documents({"category_id": cat_id,"is_active":{"$ne":False},"provider_id":{"$in":approved}})
         result.append(ServiceCategoryResponse(
             id=cat_id,
             name=cat["name"],
@@ -223,6 +245,7 @@ async def create_service(
         **service_data.dict(),
         "provider_id": current_user["sub"],
         "provider_name": user["full_name"],
+        "is_active":True,
         "category_name": category["name"] if category else "Unknown",
         "rating": 0.0,
         "reviews_count": 0,
@@ -234,7 +257,8 @@ async def create_service(
 
 @api_router.get("/services", response_model=List[ServiceResponse])
 async def get_services(category_id: Optional[str] = None, search: Optional[str] = None):
-    query = {}
+    approved=await db.provider_profiles.distinct("user_id",{"status":"approved"})
+    query = {"is_active":{"$ne":False},"provider_id":{"$in":approved}}
     if category_id:
         query["category_id"] = category_id
     if search:
@@ -259,6 +283,7 @@ async def get_services(category_id: Optional[str] = None, search: Optional[str] 
             location=s["location"],
             rating=s.get("rating", 0.0),
             reviews_count=s.get("reviews_count", 0),
+            is_active=s.get("is_active",True),
             created_at=s["created_at"]
         ))
     return result
@@ -283,6 +308,7 @@ async def get_my_services(current_user: dict = Depends(get_current_user)):
             location=s["location"],
             rating=s.get("rating", 0.0),
             reviews_count=s.get("reviews_count", 0),
+            is_active=s.get("is_active",True),
             created_at=s["created_at"]
         ))
     return result
@@ -295,6 +321,26 @@ def booking_customer_view(b):
     fields.setdefault("timeline", [{"status": fields["status"], "at": fields["created_at"]}])
     fields.setdefault("tracking_reference", "EP-" + str(b["_id"])[-12:].upper())
     return BookingResponse(id=str(b["_id"]), **fields)
+
+@api_router.put("/services/{service_id}",response_model=ServiceResponse)
+async def edit_service(service_id: str,data: ServiceCreate,user: dict=Depends(get_current_user)):
+    if user["role"]!="provider" or not await db.provider_profiles.find_one({"user_id":user["sub"],"status":"approved"}):
+        raise HTTPException(403,"Approved provider access required")
+    category=await db.categories.find_one({"_id":document_id(data.category_id)})
+    if not category:raise HTTPException(404,"Category not found")
+    query={"_id":document_id(service_id),"provider_id":user["sub"]}
+    result=await db.services.update_one(query,{"$set":{**data.model_dump(),"category_name":category["name"],"updated_at":datetime.now(timezone.utc).isoformat()}})
+    if not result.matched_count:raise HTTPException(404,"Service not found")
+    row=await db.services.find_one(query)
+    return ServiceResponse(id=str(row["_id"]),**row)
+
+@api_router.patch("/services/{service_id}/visibility")
+async def service_visibility(service_id: str,data:ServiceVisibility,user:dict=Depends(get_current_user)):
+    if user["role"]!="provider" or not await db.provider_profiles.find_one({"user_id":user["sub"],"status":"approved"}):
+        raise HTTPException(403,"Approved provider access required")
+    result=await db.services.update_one({"_id":document_id(service_id),"provider_id":user["sub"]},{"$set":{"is_active":data.is_active}})
+    if not result.matched_count:raise HTTPException(404,"Service not found")
+    return {"is_active":data.is_active}
 
 @api_router.post("/bookings", response_model=BookingResponse)
 async def create_booking(
@@ -315,8 +361,8 @@ async def create_booking(
         raise HTTPException(status_code=404, detail="User not found")
     
     service = await db.services.find_one({"_id": document_id(booking_data.service_id)})
-    if not service:
-        raise HTTPException(status_code=404, detail="Service not found")
+    if not service or not service.get("is_active",True):
+        raise HTTPException(status_code=404, detail="Service unavailable")
     provider = await db.provider_profiles.find_one({"user_id": service["provider_id"]})
     if not provider or provider.get("status") != ProviderStatus.APPROVED:
         raise HTTPException(status_code=409, detail="Service provider is unavailable")
@@ -652,14 +698,19 @@ async def get_admin_stats(current_user: dict = Depends(get_current_user)):
     pending_approvals = await db.provider_profiles.count_documents({"status": ProviderStatus.PENDING})
     
     payments = await db.payments.find({"status": PaymentStatus.SUCCESS}).to_list(1000)
-    total_revenue = sum(p["amount"] for p in payments) / 100
+    # All implemented gateways are sandbox only: never report their values as actual revenue.
+    test_orders=await db.cashfree_orders.find({"status":"fulfilled"},{"amount_paise":1}).to_list(1000)
+    sandbox_total=(sum(p["amount"] for p in payments)+sum(x.get("amount_paise",0) for x in test_orders))/100
+    total_revenue = 0
     
     return {
         "total_users": total_users,
         "total_bookings": total_bookings,
         "total_providers": total_providers,
         "pending_approvals": pending_approvals,
-        "total_revenue": total_revenue
+        "total_revenue": total_revenue,
+        "sandbox_payment_total":sandbox_total,
+        "payment_mode":"sandbox"
     }
 
 @api_router.get("/provider/earnings")
@@ -695,6 +746,17 @@ async def cashfree_start(data: CheckoutRequest, user: dict = Depends(get_current
 async def cashfree_confirm(order_id: str, user: dict = Depends(get_current_user)):
     return await confirm_checkout(db,cashfree_sandbox,order_id,user)
 
+@api_router.post("/cashfree/webhook")
+async def cashfree_callback(request: Request):
+    parts=[]
+    total=0
+    async for chunk in request.stream():
+        total+=len(chunk)
+        if total>cashfree_webhook.MAX_BODY:
+            raise HTTPException(413,"Webhook too large")
+        parts.append(chunk)
+    return await cashfree_webhook.handle(db,cashfree_sandbox,b"".join(parts),request.headers.get("x-webhook-signature"),request.headers.get("x-webhook-timestamp"))
+
 @api_router.get("/cashfree/checkouts")
 async def cashfree_pending(user: dict = Depends(get_current_user)):
     records=await db.cashfree_orders.find({"user_id":user["sub"],"status":"created"}).sort("created_at",-1).to_list(50)
@@ -719,6 +781,9 @@ app.add_middleware(
 @app.on_event("startup")
 async def startup_event():
     await db.users.create_index("email", unique=True)
+    if otp_login.mode() != "off":
+        otp_login.signing_key()
+        await otp_login.prepare_indexes(db)
     await db.reviews.create_index("booking_id", unique=True)
     await db.subscriptions.create_index("payment_id", unique=True, sparse=True)
     await db.provider_profiles.create_index("user_id", unique=True)

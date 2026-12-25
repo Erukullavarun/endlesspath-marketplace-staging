@@ -69,12 +69,15 @@ class ServiceCategoryResponse(BaseModel):
     sub_services: Optional[List[str]] = None
 
 class ServiceCreate(BaseModel):
-    title: str
-    description: str
+    title: str = Field(min_length=1,max_length=150)
+    description: str = Field(min_length=1,max_length=2000)
     category_id: str
-    price: float = Field(ge=0)
+    price: float = Field(ge=0,allow_inf_nan=False)
     duration_minutes: int = Field(gt=0, le=1440)
-    location: str
+    location: str = Field(min_length=1,max_length=150)
+
+class ServiceVisibility(BaseModel):
+    is_active: bool
 
 class ServiceResponse(BaseModel):
     id: str
@@ -89,6 +92,7 @@ class ServiceResponse(BaseModel):
     location: str
     rating: float = 0.0
     reviews_count: int = 0
+    is_active: bool = True
     created_at: str
 
 class BookingCreate(BaseModel):

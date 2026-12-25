@@ -43,7 +43,7 @@ export const CustomerDashboard = () => {
     setPaymentBusy(true);
     try {const result=await newCashfreeCheckout({kind:'subscription',plan:plan.type});
       if(result.status==='paid'){toast.success('Sandbox subscription activated');await fetchSubscription();await refetchUser();}
-      else toast.info('Payment pending. Check your dashboard.');
+      else toast.info(result.status==='expired'?'Checkout expired. Start a new checkout.':'Payment pending. Check your dashboard.');
     }catch(e){toast.error(apiErrorMessage(e,'Sandbox checkout unavailable'));}
     finally{setPaymentBusy(false);setCheckoutVersion(n=>n+1);}
   };

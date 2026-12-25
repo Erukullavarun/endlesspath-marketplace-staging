@@ -8,17 +8,19 @@ import { Button } from '../components/ui/button';
 export const AdminDashboard = () => {
   const [stats, setStats] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [statsError,setStatsError]=useState('');
 
   useEffect(() => {
     fetchStats();
   }, []);
 
   const fetchStats = async () => {
+    setLoading(true);setStatsError('');
     try {
       const response = await axios.get(`${API}/admin/stats`);
       setStats(response.data);
     } catch (error) {
-      console.error('Failed to fetch stats:', error);
+      setStatsError('Unable to load dashboard figures. Please retry.');
     } finally {
       setLoading(false);
     }
@@ -32,6 +34,7 @@ export const AdminDashboard = () => {
     );
   }
 
+  if (statsError) return <div role="alert" className="glass-card p-12 max-w-xl mx-auto my-12 text-center"><p>{statsError}</p><Button onClick={fetchStats} className="btn-secondary mt-4">Retry</Button></div>;
   return (
     <div className="min-h-screen py-8 pb-24 md:pb-8">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
@@ -69,7 +72,8 @@ export const AdminDashboard = () => {
               <DollarSign className="text-white" size={24} />
             </div>
             <p className="text-3xl font-bold gradient-text">₹{stats?.total_revenue || 0}</p>
-            <p className="text-slate-400 text-sm">Total Revenue</p>
+            <p className="text-slate-400 text-sm">Actual Revenue</p>
+            {stats?.payment_mode==='sandbox' && <p className="mt-2 text-xs text-amber-300">Sandbox test total: ₹{stats?.sandbox_payment_total || 0} (not real money)</p>}
           </div>
         </div>
 

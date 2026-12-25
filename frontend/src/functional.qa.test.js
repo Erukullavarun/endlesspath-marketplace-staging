@@ -14,6 +14,15 @@ jest.mock('react-router-dom', () => ({
   Link: ({children, to}) => <a href={to}>{children}</a>
 }));
 jest.mock('sonner', () => ({toast: {success: jest.fn(), error: jest.fn()}}));
+// These tests exercise page state, not Radix's separate component internals.
+jest.mock('./components/ui/button',()=>({Button:({children,...props})=><button {...props}>{children}</button>}));
+jest.mock('./components/ui/input',()=>({Input:props=><input {...props}/>}));
+jest.mock('./components/ui/textarea',()=>({Textarea:props=><textarea {...props}/>}));
+jest.mock('./components/ui/dialog',()=>({
+ Dialog:({children})=><div>{children}</div>,DialogTrigger:({children})=><div>{children}</div>,
+ DialogContent:()=>null,DialogHeader:({children})=><div>{children}</div>,DialogTitle:({children})=><h2>{children}</h2>
+}));
+
 
 let div, root, context;
 const Probe = () => { context = useAuth(); return <span>{context.user?.full_name || 'Guest'}</span>; };
@@ -62,4 +71,45 @@ test('login page exposes required email and password controls', async () => {
 test('registration page includes a minimum password length', async () => {
   await render(<RegisterPage />);
   expect(div.querySelector('[data-testid="register-password-input"]').minLength).toBe(8);
+});
+
+test('OTP challenge does not save token before verified code', async () => {
+  axios.post.mockResolvedValueOnce({data:{otp_required:true,challenge_id:'fictional-challenge',channel:'email',destination:'qa***@example.com'}});
+  await render(<Probe />);
+  await act(async()=>{const result=await context.login('qa@example.com','fictional-password');expect(result.otp_required).toBe(true);});
+  expect(localStorage.getItem('token')).toBeNull();
+  expect(context.user).toBeNull();
+});
+
+test('OTP confirmation issues session and sends challenge and code only', async () => {
+  axios.post.mockResolvedValueOnce({data:{access_token:'fictional-verified-token',user:fakeUser}});
+  await render(<Probe />);
+  await act(async()=>{await context.confirmOtp('fictional-challenge','123456');});
+  expect(axios.post).toHaveBeenCalledWith('/api/auth/otp/verify',{challenge_id:'fictional-challenge',code:'123456'});
+  expect(localStorage.getItem('token')).toBe('fictional-verified-token');
+  expect(context.user.role).toBe('customer');
+});
+
+test('rejected OTP keeps user signed out', async () => {
+  axios.post.mockRejectedValueOnce(new Error('invalid fictional code'));
+  await render(<Probe />);
+  await act(async()=>{await expect(context.confirmOtp('fictional-challenge','000000')).rejects.toThrow();});
+  expect(localStorage.getItem('token')).toBeNull();
+  expect(context.user).toBeNull();
+});
+
+test('admin fetch error offers retry rather than fabricated zero totals', async () => {
+  const {AdminDashboard}=require('./pages/Admin');
+  axios.get.mockRejectedValueOnce(new Error('fictional network outage'));
+  await render(<AdminDashboard />);
+  expect(div.querySelector('[role="alert"]').textContent).toContain('Unable to load dashboard');
+  expect(div.textContent).not.toContain('Total Users');
+});
+
+test('provider catalogue error offers retry rather than misleading empty state', async () => {
+  const {ProviderServices}=require('./pages/Provider');
+  axios.get.mockImplementation(url=>url.includes('/services/provider/me')?Promise.reject(new Error('fictional network outage')):Promise.resolve({data:[]}));
+  await render(<ProviderServices />);
+  expect(div.querySelector('[role="alert"]').textContent).toContain('Unable to retrieve your services');
+  expect(div.textContent).not.toContain('No services yet');
 });
