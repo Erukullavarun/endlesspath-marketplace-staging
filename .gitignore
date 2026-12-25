@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+.venv/
+.qa-venv/
+__pycache__/
+.pytest_cache/
+node_modules/
+build/
+*.log
+.qa-venv/
+qa-local-credentials.json
+__pycache__/

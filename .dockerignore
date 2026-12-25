@@ -1,0 +1,11 @@
+**/node_modules
+**/build
+**/__pycache__
+**/.pytest_cache
+**/.qa-venv
+**/.env
+**/.env.*
+!**/.env.example
+.git
+*.zip
+qa

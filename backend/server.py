@@ -1,0 +1,839 @@
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, status
+from fastapi.middleware.cors import CORSMiddleware
+from motor.motor_asyncio import AsyncIOMotorClient
+from dotenv import load_dotenv
+from pathlib import Path
+from datetime import datetime, timezone, timedelta
+import os
+import logging
+import razorpay
+import cashfree_sandbox
+from cashfree_checkout import CheckoutRequest, create_checkout, confirm_checkout
+import re
+import secrets
+import math
+from bson import ObjectId
+from pymongo.errors import DuplicateKeyError
+from typing import List, Optional
+
+from models import (
+    UserRegister, UserLogin, UserResponse, UserRole, ProviderStatus, BookingStatus,
+    ServiceCategoryCreate, ServiceCategoryResponse, ServiceCreate, ServiceResponse,
+    BookingCreate, BookingResponse, BookingStatusUpdate, ProviderLocationUpdate, ReviewCreate, ReviewResponse,
+    SubscriptionCreate, SubscriptionResponse, PaymentCreate, PaymentResponse, PaymentStatus, PaymentVerify
+)
+ROOT_DIR = Path(__file__).parent
+load_dotenv(ROOT_DIR / ".env")
+
+from auth import (
+    get_password_hash, verify_password, create_access_token, 
+    get_current_user as get_token_claims
+)
+
+mongo_url = os.environ['MONGO_URL']
+client = AsyncIOMotorClient(mongo_url)
+db = client[os.environ['DB_NAME']]
+
+razorpay_key_id = os.environ.get("RAZORPAY_KEY_ID")
+razorpay_key_secret = os.environ.get("RAZORPAY_KEY_SECRET")
+razorpay_client = razorpay.Client(auth=(razorpay_key_id, razorpay_key_secret)) if razorpay_key_id and razorpay_key_id.startswith("rzp_test_") and razorpay_key_secret else None
+PLAN_AMOUNTS = {"monthly": 9900, "yearly": 119900}
+
+def document_id(value):
+    return ObjectId(value) if isinstance(value, str) and ObjectId.is_valid(value) else value
+
+async def get_current_user(claims: dict = Depends(get_token_claims)):
+    user = await db.users.find_one({"_id": document_id(claims["sub"])})
+    if not user or not user.get("is_active", True):
+        raise HTTPException(status_code=401, detail="Account unavailable")
+    return {"sub": str(user["_id"]), "role": user["role"], "email": user["email"]}
+
+
+app = FastAPI(title="Endless Path API")
+api_router = APIRouter(prefix="/api")
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+@api_router.post("/auth/register", response_model=UserResponse)
+async def register(user_data: UserRegister):
+    email = str(user_data.email).strip().lower()
+    if len(user_data.password.encode("utf-8")) > 72:
+        raise HTTPException(status_code=422, detail="Password is too long")
+    existing_user = await db.users.find_one({"email": email})
+    if existing_user:
+        raise HTTPException(status_code=400, detail="Email already registered")
+    
+    user_dict = {
+        "email": email,
+        "password": get_password_hash(user_data.password),
+        "full_name": user_data.full_name,
+        "phone": user_data.phone,
+        "role": user_data.role,
+        "credits": 5,
+        "is_active": True,
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    
+    try:
+        result = await db.users.insert_one(user_dict)
+    except DuplicateKeyError:
+        raise HTTPException(status_code=400, detail="Email already registered")
+    user_id = str(result.inserted_id)
+    
+    if user_data.role == UserRole.PROVIDER:
+        provider_profile = {
+            "user_id": user_id,
+            "service_category": user_data.service_category or "General",
+            "experience_years": user_data.experience_years or 0,
+            "description": user_data.description or "",
+            "status": ProviderStatus.PENDING,
+            "rating": 0.0,
+            "total_earnings": 0.0,
+            "completed_jobs": 0,
+            "created_at": datetime.now(timezone.utc).isoformat()
+        }
+        await db.provider_profiles.insert_one(provider_profile)
+    
+    return UserResponse(
+        id=user_id,
+        email=user_dict["email"],
+        full_name=user_dict["full_name"],
+        phone=user_dict["phone"],
+        role=user_dict["role"],
+        credits=user_dict["credits"],
+        is_active=user_dict["is_active"],
+        provider_status=ProviderStatus.PENDING if user_data.role == UserRole.PROVIDER else None,
+        created_at=user_dict["created_at"]
+    )
+
+@api_router.post("/auth/login")
+async def login(credentials: UserLogin):
+    user = await db.users.find_one({"email": str(credentials.email).strip().lower()})
+    if not user or not verify_password(credentials.password, user["password"]):
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+    
+    if not user.get("is_active", True):
+        raise HTTPException(status_code=403, detail="Account is inactive")
+    
+    provider_status = None
+    if user["role"] == UserRole.PROVIDER:
+        provider = await db.provider_profiles.find_one({"user_id": str(user["_id"])})
+        provider_status = provider.get("status") if provider else ProviderStatus.PENDING
+    
+    token_data = {
+        "sub": str(user["_id"]),
+        "email": user["email"],
+        "role": user["role"]
+    }
+    access_token = create_access_token(data=token_data)
+    
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "user": {
+            "id": str(user["_id"]),
+            "email": user["email"],
+            "full_name": user["full_name"],
+            "phone": user["phone"],
+            "role": user["role"],
+            "credits": user.get("credits", 5),
+            "provider_status": provider_status
+        }
+    }
+
+@api_router.get("/auth/me", response_model=UserResponse)
+async def get_me(current_user: dict = Depends(get_current_user)):
+    from bson import ObjectId
+    try:
+        user_id = ObjectId(current_user["sub"])
+    except:
+        user_id = current_user["sub"]
+    
+    user = await db.users.find_one({"_id": user_id})
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    provider_status = None
+    if user["role"] == UserRole.PROVIDER:
+        provider = await db.provider_profiles.find_one({"user_id": str(user["_id"])})
+        provider_status = provider.get("status") if provider else None
+    
+    return UserResponse(
+        id=str(user["_id"]),
+        email=user["email"],
+        full_name=user["full_name"],
+        phone=user["phone"],
+        role=user["role"],
+        credits=user.get("credits", 5),
+        is_active=user.get("is_active", True),
+        provider_status=provider_status,
+        created_at=user["created_at"]
+    )
+
+@api_router.post("/categories", response_model=ServiceCategoryResponse)
+async def create_category(
+    category_data: ServiceCategoryCreate,
+    current_user: dict = Depends(get_current_user)
+):
+    if current_user.get("role") != UserRole.ADMIN:
+        raise HTTPException(status_code=403, detail="Admin access required")
+    category_dict = {
+        **category_data.dict(),
+        "service_count": 0,
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    result = await db.categories.insert_one(category_dict)
+    return ServiceCategoryResponse(id=str(result.inserted_id), **category_data.dict())
+
+@api_router.get("/categories", response_model=List[ServiceCategoryResponse])
+async def get_categories():
+    categories = await db.categories.find({}).to_list(100)
+    result = []
+    for cat in categories:
+        cat_id = str(cat["_id"])
+        service_count = await db.services.count_documents({"category_id": cat_id})
+        result.append(ServiceCategoryResponse(
+            id=cat_id,
+            name=cat["name"],
+            description=cat["description"],
+            icon=cat.get("icon"),
+            service_count=service_count,
+            sub_services=cat.get("sub_services", [])
+        ))
+    return result
+
+@api_router.post("/services", response_model=ServiceResponse)
+async def create_service(
+    service_data: ServiceCreate,
+    current_user: dict = Depends(get_current_user)
+):
+    if current_user.get("role") != UserRole.PROVIDER:
+        raise HTTPException(status_code=403, detail="Provider access required")
+    provider = await db.provider_profiles.find_one({"user_id": current_user["sub"]})
+    if not provider or provider.get("status") != ProviderStatus.APPROVED:
+        raise HTTPException(status_code=403, detail="Provider not approved yet")
+    
+    user = await db.users.find_one({"_id": document_id(current_user["sub"])})
+    category = await db.categories.find_one({"_id": document_id(service_data.category_id)})
+    if not category:
+        raise HTTPException(status_code=404, detail="Category not found")
+    
+    service_dict = {
+        **service_data.dict(),
+        "provider_id": current_user["sub"],
+        "provider_name": user["full_name"],
+        "category_name": category["name"] if category else "Unknown",
+        "rating": 0.0,
+        "reviews_count": 0,
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    
+    result = await db.services.insert_one(service_dict)
+    return ServiceResponse(id=str(result.inserted_id), **service_dict)
+
+@api_router.get("/services", response_model=List[ServiceResponse])
+async def get_services(category_id: Optional[str] = None, search: Optional[str] = None):
+    query = {}
+    if category_id:
+        query["category_id"] = category_id
+    if search:
+        query["$or"] = [
+            {"title": {"$regex": re.escape(search[:120]), "$options": "i"}},
+            {"description": {"$regex": re.escape(search[:120]), "$options": "i"}}
+        ]
+    
+    services = await db.services.find(query).to_list(100)
+    result = []
+    for s in services:
+        result.append(ServiceResponse(
+            id=str(s["_id"]),
+            provider_id=s["provider_id"],
+            provider_name=s["provider_name"],
+            title=s["title"],
+            description=s["description"],
+            category_id=s["category_id"],
+            category_name=s["category_name"],
+            price=s["price"],
+            duration_minutes=s["duration_minutes"],
+            location=s["location"],
+            rating=s.get("rating", 0.0),
+            reviews_count=s.get("reviews_count", 0),
+            created_at=s["created_at"]
+        ))
+    return result
+
+@api_router.get("/services/provider/me", response_model=List[ServiceResponse])
+async def get_my_services(current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != UserRole.PROVIDER:
+        raise HTTPException(status_code=403, detail="Provider access required")
+    services = await db.services.find({"provider_id": current_user["sub"]}).to_list(100)
+    result = []
+    for s in services:
+        result.append(ServiceResponse(
+            id=str(s["_id"]),
+            provider_id=s["provider_id"],
+            provider_name=s["provider_name"],
+            title=s["title"],
+            description=s["description"],
+            category_id=s["category_id"],
+            category_name=s["category_name"],
+            price=s["price"],
+            duration_minutes=s["duration_minutes"],
+            location=s["location"],
+            rating=s.get("rating", 0.0),
+            reviews_count=s.get("reviews_count", 0),
+            created_at=s["created_at"]
+        ))
+    return result
+
+def booking_customer_view(b):
+    fields = {k:v for k,v in b.items() if k != "_id"}
+    location = fields.get("provider_location")
+    if fields.get("status") not in ("on_the_way", "in_progress") or (location and datetime.fromisoformat(location["updated_at"]) < datetime.now(timezone.utc) - timedelta(minutes=15)):
+        fields.pop("provider_location", None)
+    fields.setdefault("timeline", [{"status": fields["status"], "at": fields["created_at"]}])
+    fields.setdefault("tracking_reference", "EP-" + str(b["_id"])[-12:].upper())
+    return BookingResponse(id=str(b["_id"]), **fields)
+
+@api_router.post("/bookings", response_model=BookingResponse)
+async def create_booking(
+    booking_data: BookingCreate,
+    current_user: dict = Depends(get_current_user)
+):
+    if current_user.get("role") != UserRole.CUSTOMER:
+        raise HTTPException(status_code=403, detail="Customer access required")
+    
+    from bson import ObjectId
+    try:
+        user_id = ObjectId(current_user["sub"])
+    except:
+        user_id = current_user["sub"]
+    
+    user = await db.users.find_one({"_id": user_id})
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    service = await db.services.find_one({"_id": document_id(booking_data.service_id)})
+    if not service:
+        raise HTTPException(status_code=404, detail="Service not found")
+    provider = await db.provider_profiles.find_one({"user_id": service["provider_id"]})
+    if not provider or provider.get("status") != ProviderStatus.APPROVED:
+        raise HTTPException(status_code=409, detail="Service provider is unavailable")
+    try:
+        scheduled = datetime.fromisoformat(booking_data.scheduled_date.replace("Z", "+00:00"))
+        if scheduled.tzinfo is None:
+            scheduled = scheduled.replace(tzinfo=timezone.utc)
+        if scheduled <= datetime.now(timezone.utc):
+            raise ValueError("past date")
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=422, detail="Select a future booking time")
+    has_active_subscription = await db.subscriptions.find_one({
+        "user_id": current_user["sub"], "is_active": True,
+        "end_date": {"$gte": datetime.now(timezone.utc).isoformat()}
+    })
+    charged_credit = not bool(has_active_subscription)
+    if charged_credit:
+        updated = await db.users.update_one({"_id": user_id, "credits": {"$gte": 1}}, {"$inc": {"credits": -1}})
+        if not updated.modified_count:
+            raise HTTPException(status_code=400, detail="Insufficient credits. Please purchase a subscription.")
+    booking_dict = {
+        "customer_id": current_user["sub"],
+        "customer_name": user["full_name"],
+        "service_id": booking_data.service_id,
+        "service_title": service["title"],
+        "provider_id": service["provider_id"],
+        "provider_name": service["provider_name"],
+        "status": BookingStatus.PENDING,
+        "scheduled_date": booking_data.scheduled_date,
+        "notes": booking_data.notes,
+        "service_address": booking_data.service_address,
+        "payment_status": "unpaid",
+        "price": service["price"],
+        "tracking_reference": "EP-" + secrets.token_hex(6).upper(),
+        "timeline": [{"status": "pending", "at": datetime.now(timezone.utc).isoformat()}],
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "completed_at": None
+    }
+    
+    try:
+        result = await db.bookings.insert_one(booking_dict)
+    except Exception:
+        if charged_credit:
+            await db.users.update_one({"_id": user_id}, {"$inc": {"credits": 1}})
+        raise
+    return BookingResponse(id=str(result.inserted_id), **booking_dict)
+
+@api_router.get("/bookings/customer/me", response_model=List[BookingResponse])
+async def get_my_bookings(current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != UserRole.CUSTOMER:
+        raise HTTPException(status_code=403, detail="Customer access required")
+    bookings = await db.bookings.find({"customer_id": current_user["sub"]}).to_list(100)
+    return [booking_customer_view(b) for b in bookings]
+
+@api_router.get("/bookings/provider/me", response_model=List[BookingResponse])
+async def get_provider_bookings(current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != UserRole.PROVIDER:
+        raise HTTPException(status_code=403, detail="Provider access required")
+    bookings = await db.bookings.find({"provider_id": current_user["sub"]}).to_list(100)
+    return [booking_customer_view(b) for b in bookings]
+
+@api_router.patch("/bookings/{booking_id}/status")
+async def update_booking_status(
+    booking_id: str,
+    status_update: BookingStatusUpdate,
+    current_user: dict = Depends(get_current_user)
+):
+    from bson import ObjectId
+    try:
+        booking_obj_id = ObjectId(booking_id)
+    except:
+        booking_obj_id = booking_id
+        
+    booking = await db.bookings.find_one({"_id": booking_obj_id})
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
+    
+    role = current_user["role"]
+    current = booking["status"]
+    requested = status_update.status
+    if role == UserRole.PROVIDER and booking["provider_id"] == current_user["sub"]:
+        transitions = {"pending": {"accepted", "rejected"}, "accepted": {"on_the_way", "completed", "cancelled"}, "on_the_way": {"in_progress", "cancelled"}, "in_progress": {"completed", "cancelled"}}
+    elif role == UserRole.CUSTOMER and booking["customer_id"] == current_user["sub"]:
+        transitions = {"pending": {"cancelled"}}
+    elif role == UserRole.ADMIN:
+        transitions = {"pending": {"cancelled"}, "accepted": {"cancelled"}, "on_the_way": {"cancelled"}, "in_progress": {"cancelled"}}
+    else:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    if requested not in transitions.get(current, set()):
+        raise HTTPException(status_code=409, detail="Invalid booking transition")
+    update_data = {"status": requested}
+    if requested == BookingStatus.COMPLETED:
+        update_data["completed_at"] = datetime.now(timezone.utc).isoformat()
+    update = {"$set": update_data, "$push": {"timeline": {"status": requested, "at": datetime.now(timezone.utc).isoformat()}}}
+    if requested in ("completed", "cancelled", "rejected"):
+        update["$unset"] = {"provider_location": ""}
+    changed = await db.bookings.update_one({"_id": booking_obj_id, "status": current}, update)
+    if not changed.modified_count:
+        raise HTTPException(status_code=409, detail="Booking changed; refresh and retry")
+    if requested == BookingStatus.COMPLETED:
+        await db.provider_profiles.update_one({"user_id": booking["provider_id"]}, {"$inc": {"completed_jobs": 1}})
+    return {"status": "updated"}
+
+@api_router.put("/bookings/{booking_id}/location")
+async def share_location(booking_id: str, data: ProviderLocationUpdate, user: dict = Depends(get_current_user)):
+    if user["role"] != "provider":
+        raise HTTPException(403, "Assigned provider access required")
+    # Approximate position only, shared manually for this active booking.
+    if not math.isfinite(data.latitude) or not math.isfinite(data.longitude):
+        raise HTTPException(422, "Invalid coordinates")
+    result = await db.bookings.update_one({"_id": document_id(booking_id), "provider_id": user["sub"],
+        "status": {"$in": ["on_the_way", "in_progress"]}}, {"$set": {"provider_location": {
+        "latitude": round(data.latitude, 3), "longitude": round(data.longitude, 3),
+        "updated_at": datetime.now(timezone.utc).isoformat()}}})
+    if not result.matched_count:
+        raise HTTPException(404, "Active assigned booking not found")
+    return {"status": "shared"}
+
+@api_router.delete("/bookings/{booking_id}/location")
+async def stop_location(booking_id: str, user: dict = Depends(get_current_user)):
+    if user["role"] != "provider":
+        raise HTTPException(403, "Assigned provider access required")
+    result = await db.bookings.update_one({"_id": document_id(booking_id), "provider_id": user["sub"]},
+                                      {"$unset": {"provider_location": ""}})
+    if not result.matched_count:
+        raise HTTPException(404, "Assigned booking not found")
+    return {"status": "stopped"}
+
+@api_router.get("/admin/bookings")
+async def admin_bookings(user: dict = Depends(get_current_user)):
+    if user["role"] != "admin":
+        raise HTTPException(403, "Admin access required")
+    records = await db.bookings.find({}).sort("created_at", -1).to_list(100)
+    return [{"id": str(b["_id"]), "tracking_reference": b.get("tracking_reference", "EP-" + str(b["_id"])[-12:].upper()),
+             "customer_name": b["customer_name"], "provider_name": b["provider_name"], "service_title": b["service_title"],
+             "status": b["status"], "payment_status": b.get("payment_status", "unpaid"), "payment_mode": b.get("payment_mode"), "price": b.get("price"),
+             "scheduled_date": b["scheduled_date"]} for b in records]
+
+@api_router.post("/reviews", response_model=ReviewResponse)
+async def create_review(
+    review_data: ReviewCreate,
+    current_user: dict = Depends(get_current_user)
+):
+    if current_user.get("role") != UserRole.CUSTOMER:
+        raise HTTPException(status_code=403, detail="Customer access required")
+    booking = await db.bookings.find_one({"_id": document_id(review_data.booking_id)})
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
+    
+    if booking["customer_id"] != current_user["sub"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    
+    if booking["status"] != BookingStatus.COMPLETED:
+        raise HTTPException(status_code=400, detail="Can only review completed bookings")
+    
+    user = await db.users.find_one({"_id": document_id(current_user["sub"])})
+    
+    if await db.reviews.find_one({"booking_id": review_data.booking_id}):
+        raise HTTPException(status_code=409, detail="A review already exists for this booking")
+    review_dict = {
+        **review_data.dict(),
+        "customer_name": user["full_name"],
+        "provider_id": booking["provider_id"],
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    
+    try:
+        result = await db.reviews.insert_one(review_dict)
+    except DuplicateKeyError:
+        raise HTTPException(status_code=409, detail="A review already exists for this booking")
+    
+    reviews = await db.reviews.find({"provider_id": booking["provider_id"]}).to_list(1000)
+    avg_rating = sum(r["rating"] for r in reviews) / len(reviews)
+    
+    await db.provider_profiles.update_one(
+        {"user_id": booking["provider_id"]},
+        {"$set": {"rating": avg_rating}}
+    )
+    
+    await db.services.update_many(
+        {"provider_id": booking["provider_id"]},
+        {"$set": {"rating": avg_rating, "reviews_count": len(reviews)}}
+    )
+    
+    return ReviewResponse(id=str(result.inserted_id), **review_dict)
+
+@api_router.post("/payments/create-order")
+async def create_payment_order(
+    payment_data: PaymentCreate,
+    current_user: dict = Depends(get_current_user)
+):
+    if not razorpay_client:
+        raise HTTPException(status_code=503, detail="Payments are not configured")
+    if current_user["role"] != UserRole.CUSTOMER or payment_data.purpose != "subscription" or payment_data.amount not in PLAN_AMOUNTS.values():
+        raise HTTPException(status_code=400, detail="Select a valid subscription plan")
+    try:
+        order_data = {
+            "amount": payment_data.amount,
+            "currency": payment_data.currency,
+            "payment_capture": 1
+        }
+        razorpay_order = razorpay_client.order.create(order_data)
+        
+        payment_dict = {
+            "user_id": current_user["sub"],
+            "order_id": razorpay_order["id"],
+            "amount": payment_data.amount,
+            "currency": payment_data.currency,
+            "status": PaymentStatus.CREATED,
+            "purpose": payment_data.purpose,
+            "reference_id": payment_data.reference_id,
+            "created_at": datetime.now(timezone.utc).isoformat()
+        }
+        
+        await db.payments.insert_one(payment_dict)
+        
+        return {
+            "order_id": razorpay_order["id"],
+            "amount": razorpay_order["amount"],
+            "currency": razorpay_order["currency"],
+            "key_id": razorpay_key_id
+        }
+    except Exception as e:
+        logger.error(f"Payment order creation failed: {e}")
+        raise HTTPException(status_code=500, detail="Payment order creation failed")
+
+@api_router.post("/payments/verify")
+async def verify_payment(payment: PaymentVerify, current_user: dict = Depends(get_current_user)):
+    if not razorpay_client:
+        raise HTTPException(status_code=503, detail="Payments are not configured")
+    record = await db.payments.find_one({"order_id": payment.order_id, "user_id": current_user["sub"]})
+    if not record:
+        raise HTTPException(status_code=404, detail="Payment order not found")
+    if record.get("status") == PaymentStatus.SUCCESS:
+        if record.get("payment_id") == payment.payment_id:
+            return {"status": "success"}
+        raise HTTPException(status_code=409, detail="Payment already processed")
+    try:
+        razorpay_client.utility.verify_payment_signature({
+            "razorpay_payment_id": payment.payment_id,
+            "razorpay_order_id": payment.order_id,
+            "razorpay_signature": payment.signature,
+        })
+    except Exception:
+        raise HTTPException(status_code=400, detail="Payment verification failed")
+    await db.payments.update_one({"_id": record["_id"]}, {"$set": {"status": PaymentStatus.SUCCESS, "payment_id": payment.payment_id}})
+    return {"status": "success"}
+
+@api_router.post("/subscriptions", response_model=SubscriptionResponse)
+async def create_subscription(subscription_data: SubscriptionCreate, current_user: dict = Depends(get_current_user)):
+    if current_user["role"] != UserRole.CUSTOMER:
+        raise HTTPException(status_code=403, detail="Customer access required")
+    expected = PLAN_AMOUNTS[subscription_data.plan_type]
+    payment = await db.payments.find_one({
+        "payment_id": subscription_data.payment_id,
+        "user_id": current_user["sub"], "status": PaymentStatus.SUCCESS,
+        "purpose": "subscription", "amount": expected, "currency": "INR",
+    })
+    if not payment or round(subscription_data.amount * 100) != expected:
+        raise HTTPException(status_code=400, detail="Verified subscription payment required")
+    existing = await db.subscriptions.find_one({"payment_id": subscription_data.payment_id, "user_id": current_user["sub"]})
+    if existing:
+        return SubscriptionResponse(id=str(existing["_id"]), **{k:v for k,v in existing.items() if k!="_id"})
+    duration = 30 if subscription_data.plan_type == "monthly" else 365
+    start_date = datetime.now(timezone.utc)
+    end_date = start_date + timedelta(days=duration)
+    data = {"user_id": current_user["sub"], "plan_type": subscription_data.plan_type, "amount": expected / 100,
+        "start_date": start_date.isoformat(), "end_date": end_date.isoformat(), "is_active": True,
+        "payment_id": subscription_data.payment_id, "created_at": start_date.isoformat()}
+    try:
+        result = await db.subscriptions.insert_one(data)
+    except DuplicateKeyError:
+        existing = await db.subscriptions.find_one({"payment_id": subscription_data.payment_id, "user_id": current_user["sub"]})
+        if not existing:
+            raise HTTPException(status_code=409, detail="Payment already used")
+        return SubscriptionResponse(id=str(existing["_id"]), **{k:v for k,v in existing.items() if k!="_id"})
+    return SubscriptionResponse(id=str(result.inserted_id), **data)
+
+@api_router.get("/subscriptions/me")
+async def get_my_subscription(current_user: dict = Depends(get_current_user)):
+    subscription = await db.subscriptions.find_one({"user_id": current_user["sub"], "is_active": True, "end_date": {"$gte": datetime.now(timezone.utc).isoformat()}}, sort=[("end_date", -1)])
+    if subscription:
+        return SubscriptionResponse(id=str(subscription["_id"]), **{k:v for k,v in subscription.items() if k!="_id"})
+    return None
+
+@api_router.get("/admin/providers", response_model=List[dict])
+async def get_pending_providers(current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != UserRole.ADMIN:
+        raise HTTPException(status_code=403, detail="Admin access required")
+    providers = await db.provider_profiles.find({}, {"_id": 0}).to_list(100)
+    result = []
+    for provider in providers:
+        user = await db.users.find_one({"_id": document_id(provider["user_id"])})
+        if user:
+            result.append({
+                **provider,
+                "email": user["email"],
+                "full_name": user["full_name"],
+                "phone": user["phone"]
+            })
+    return result
+
+@api_router.patch("/admin/providers/{user_id}/status")
+async def update_provider_status(
+    user_id: str,
+    status: ProviderStatus,
+    current_user: dict = Depends(get_current_user)
+):
+    if current_user.get("role") != UserRole.ADMIN:
+        raise HTTPException(status_code=403, detail="Admin access required")
+    updated = await db.provider_profiles.update_one(
+        {"user_id": user_id},
+        {"$set": {"status": status}}
+    )
+    if not updated.matched_count:
+        raise HTTPException(status_code=404, detail="Provider not found")
+    return {"status": "updated"}
+
+@api_router.get("/admin/users")
+async def get_all_users(current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != UserRole.ADMIN:
+        raise HTTPException(status_code=403, detail="Admin access required")
+    users = await db.users.find({}, {"_id": 0, "password": 0}).to_list(1000)
+    return users
+
+@api_router.get("/admin/stats")
+async def get_admin_stats(current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != UserRole.ADMIN:
+        raise HTTPException(status_code=403, detail="Admin access required")
+    total_users = await db.users.count_documents({})
+    total_bookings = await db.bookings.count_documents({})
+    total_providers = await db.provider_profiles.count_documents({})
+    pending_approvals = await db.provider_profiles.count_documents({"status": ProviderStatus.PENDING})
+    
+    payments = await db.payments.find({"status": PaymentStatus.SUCCESS}).to_list(1000)
+    total_revenue = sum(p["amount"] for p in payments) / 100
+    
+    return {
+        "total_users": total_users,
+        "total_bookings": total_bookings,
+        "total_providers": total_providers,
+        "pending_approvals": pending_approvals,
+        "total_revenue": total_revenue
+    }
+
+@api_router.get("/provider/earnings")
+async def get_provider_earnings(current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != UserRole.PROVIDER:
+        raise HTTPException(status_code=403, detail="Provider access required")
+    provider = await db.provider_profiles.find_one({"user_id": current_user["sub"]})
+    if not provider:
+        raise HTTPException(status_code=404, detail="Provider profile not found")
+    completed_bookings = await db.bookings.count_documents({
+        "provider_id": current_user["sub"],
+        "status": BookingStatus.COMPLETED
+    })
+    
+    reviews = await db.reviews.find({"provider_id": current_user["sub"]}).to_list(100)
+    
+    return {
+        "total_earnings": provider.get("total_earnings", 0),
+        "completed_jobs": completed_bookings,
+        "rating": provider.get("rating", 0),
+        "total_reviews": len(reviews)
+    }
+
+@api_router.get("/")
+async def root():
+    return {"message": "Endless Path API", "status": "running"}
+
+@api_router.post("/cashfree/checkout")
+async def cashfree_start(data: CheckoutRequest, user: dict = Depends(get_current_user)):
+    return await create_checkout(db,cashfree_sandbox,data,user)
+
+@api_router.post("/cashfree/checkout/{order_id}/confirm")
+async def cashfree_confirm(order_id: str, user: dict = Depends(get_current_user)):
+    return await confirm_checkout(db,cashfree_sandbox,order_id,user)
+
+@api_router.get("/cashfree/checkouts")
+async def cashfree_pending(user: dict = Depends(get_current_user)):
+    records=await db.cashfree_orders.find({"user_id":user["sub"],"status":"created"}).sort("created_at",-1).to_list(50)
+    return [{"order_id":r["_id"],"kind":r["kind"],"amount_paise":r["amount_paise"],"label":r.get("booking",{}).get("service_title") or r.get("plan"),"has_session":bool(r.get("session"))} for r in records]
+
+@api_router.post("/cashfree/checkout/{order_id}/resume")
+async def cashfree_resume(order_id: str,user: dict=Depends(get_current_user)):
+    record=await db.cashfree_orders.find_one({"_id":order_id,"user_id":user["sub"],"status":"created"})
+    if not record:raise HTTPException(404,"Pending checkout not found")
+    return await create_checkout(db,cashfree_sandbox,CheckoutRequest(**record["request"]),user)
+
+app.include_router(api_router)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_credentials=True,
+    allow_origins=[origin.strip() for origin in os.environ.get('CORS_ORIGINS', 'http://localhost:3000,http://127.0.0.1:3000').split(',') if origin.strip()],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+@app.on_event("startup")
+async def startup_event():
+    await db.users.create_index("email", unique=True)
+    await db.reviews.create_index("booking_id", unique=True)
+    await db.subscriptions.create_index("payment_id", unique=True, sparse=True)
+    await db.provider_profiles.create_index("user_id", unique=True)
+    admin_exists = await db.users.find_one({"role": UserRole.ADMIN})
+    admin_email = os.environ.get("ADMIN_EMAIL")
+    admin_password = os.environ.get("ADMIN_PASSWORD")
+    if not admin_exists and admin_email and admin_password:
+        if not 12 <= len(admin_password.encode("utf-8")) <= 72:
+            raise RuntimeError("Configure a strong ADMIN_PASSWORD between 12 and 72 bytes.")
+        await db.users.insert_one({
+            "email": admin_email.strip().lower(), "password": get_password_hash(admin_password),
+            "full_name": "Administrator", "phone": "", "role": UserRole.ADMIN,
+            "credits": 0, "is_active": True, "created_at": datetime.now(timezone.utc).isoformat()
+        })
+        logger.info("Configured administrator created")
+    categories_count = await db.categories.count_documents({})
+    if categories_count == 0:
+        categories = [
+            {
+                "name": "Emergency Services",
+                "description": "Bike and car repair • Tyre puncture services • Fuel assistance",
+                "icon": "alert-circle",
+                "sub_services": ["Bike repair", "Car repair", "Tyre puncture", "Fuel assistance"]
+            },
+            {
+                "name": "Technical & Utility Services",
+                "description": "Electronics repair • Electrical works • Mobile and laptop repair",
+                "icon": "wrench",
+                "sub_services": ["Electronics repair", "Electrical works", "Mobile repair", "Laptop repair"]
+            },
+            {
+                "name": "Home & Daily Need Services",
+                "description": "Home cleaning • Water can delivery • Grocery delivery from local kirana stores",
+                "icon": "home",
+                "sub_services": ["Home cleaning", "Water can delivery", "Grocery delivery"]
+            },
+            {
+                "name": "Printing & Business Support",
+                "description": "DTP services • Visiting card printing • Pamphlets and all types of printing",
+                "icon": "printer",
+                "sub_services": ["DTP services", "Visiting cards", "Pamphlets", "Business printing"]
+            },
+            {
+                "name": "Transport & Travel Services",
+                "description": "Cab sharing • Traveling car services • Driver services",
+                "icon": "truck",
+                "sub_services": ["Cab sharing", "Car rental", "Driver services", "Travel assistance"]
+            },
+            {
+                "name": "Food Services",
+                "description": "Daily lunch box and parcel services",
+                "icon": "utensils",
+                "sub_services": ["Daily lunch box", "Parcel services", "Tiffin delivery"]
+            },
+            {
+                "name": "Real Estate & Event Services",
+                "description": "Real estate services • Event management services",
+                "icon": "building",
+                "sub_services": ["Real estate", "Event management", "Property consultation"]
+            },
+            {
+                "name": "Manpower & Construction Support",
+                "description": "Daily wage manpower • Construction support • Building material supply",
+                "icon": "hard-hat",
+                "sub_services": ["Daily wage workers", "Construction support", "Building materials"]
+            },
+            {
+                "name": "Education & Training",
+                "description": "Tuition services • Skill development and training",
+                "icon": "book",
+                "sub_services": ["Tuition services", "Skill development", "Training programs"]
+            },
+            {
+                "name": "Agriculture Support",
+                "description": "Farm labour booking • Tractor rental • Fertilizer and seed delivery",
+                "icon": "tractor",
+                "sub_services": ["Farm labour", "Tractor rental", "Equipment rental", "Fertilizer delivery"]
+            },
+            {
+                "name": "Waste Management",
+                "description": "Scrap pickup • E-waste collection and recycling",
+                "icon": "recycle",
+                "sub_services": ["Scrap pickup", "E-waste collection", "Recycling services"]
+            },
+            {
+                "name": "Open Platform Services",
+                "description": "Other businesses and individuals can register and offer services through the app",
+                "icon": "grid",
+                "sub_services": ["Custom services", "Business listings", "Individual services"]
+            }
+        ]
+        for cat in categories:
+            cat["service_count"] = 0
+            cat["created_at"] = datetime.now(timezone.utc).isoformat()
+        await db.categories.insert_many(categories)
+        logger.info("All 12 service categories created")
+
+@app.on_event("shutdown")
+async def shutdown_db_client():
+    client.close()
+
+@app.get("/healthz")
+async def healthz():
+    try:
+        await db.command("ping")
+        return {"status": "ok", "database": "connected"}
+    except Exception:
+        from fastapi.responses import JSONResponse
+        return JSONResponse({"status": "unavailable"}, status_code=503)
+
+if os.getenv("STAGING_MODE") == "1":
+    from staging_gate import install_staging_gate
+    install_staging_gate(app)
+
+frontend_build = os.getenv("FRONTEND_BUILD_DIR")
+if frontend_build:
+    from spa import StagingFrontend
+    app.mount("/", StagingFrontend(directory=frontend_build, html=True), name="staging_frontend")

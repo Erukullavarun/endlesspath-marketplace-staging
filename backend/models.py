@@ -1,0 +1,178 @@
+from pydantic import BaseModel, Field, EmailStr
+from typing import Optional, List, Literal
+from datetime import datetime
+from enum import Enum
+
+class UserRole(str, Enum):
+    CUSTOMER = "customer"
+    PROVIDER = "provider"
+    ADMIN = "admin"
+
+class BookingStatus(str, Enum):
+    PENDING = "pending"
+    ACCEPTED = "accepted"
+    ON_THE_WAY = "on_the_way"
+    IN_PROGRESS = "in_progress"
+    COMPLETED = "completed"
+    CANCELLED = "cancelled"
+    REJECTED = "rejected"
+
+class ProviderStatus(str, Enum):
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    BLOCKED = "blocked"
+
+class PaymentStatus(str, Enum):
+    CREATED = "created"
+    PENDING = "pending"
+    SUCCESS = "success"
+    FAILED = "failed"
+
+class UserRegister(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=8, max_length=72)
+    full_name: str = Field(min_length=1, max_length=100)
+    phone: str = Field(min_length=7, max_length=20)
+    role: Literal["customer", "provider"]
+    service_category: Optional[str] = None
+    experience_years: Optional[int] = Field(default=None, ge=0, le=100)
+    description: Optional[str] = None
+
+class UserLogin(BaseModel):
+    email: EmailStr
+    password: str
+
+class UserResponse(BaseModel):
+    id: str
+    email: str
+    full_name: str
+    phone: str
+    role: UserRole
+    credits: int = 5
+    is_active: bool = True
+    provider_status: Optional[str] = None
+    created_at: str
+
+class ServiceCategoryCreate(BaseModel):
+    name: str
+    description: str
+    icon: Optional[str] = None
+    sub_services: Optional[List[str]] = None
+
+class ServiceCategoryResponse(BaseModel):
+    id: str
+    name: str
+    description: str
+    icon: Optional[str] = None
+    service_count: int = 0
+    sub_services: Optional[List[str]] = None
+
+class ServiceCreate(BaseModel):
+    title: str
+    description: str
+    category_id: str
+    price: float = Field(ge=0)
+    duration_minutes: int = Field(gt=0, le=1440)
+    location: str
+
+class ServiceResponse(BaseModel):
+    id: str
+    provider_id: str
+    provider_name: str
+    title: str
+    description: str
+    category_id: str
+    category_name: str
+    price: float
+    duration_minutes: int
+    location: str
+    rating: float = 0.0
+    reviews_count: int = 0
+    created_at: str
+
+class BookingCreate(BaseModel):
+    service_id: str
+    scheduled_date: str
+    notes: Optional[str] = Field(default=None, max_length=2000)
+    service_address: Optional[str] = Field(default=None, max_length=500)
+
+class BookingResponse(BaseModel):
+    id: str
+    customer_id: str
+    customer_name: str
+    service_id: str
+    service_title: str
+    provider_id: str
+    provider_name: str
+    status: BookingStatus
+    scheduled_date: str
+    notes: Optional[str] = None
+    created_at: str
+    completed_at: Optional[str] = None
+    tracking_reference: Optional[str] = None
+    payment_status: str = "unpaid"
+    payment_mode: Optional[str] = None
+    price: Optional[float] = None
+    service_address: Optional[str] = None
+    timeline: List[dict] = Field(default_factory=list)
+    provider_location: Optional[dict] = None
+
+class ProviderLocationUpdate(BaseModel):
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+    consent: Literal[True]
+
+class BookingStatusUpdate(BaseModel):
+    status: BookingStatus
+
+class ReviewCreate(BaseModel):
+    booking_id: str
+    rating: int = Field(ge=1, le=5)
+    comment: Optional[str] = None
+
+class ReviewResponse(BaseModel):
+    id: str
+    booking_id: str
+    customer_name: str
+    provider_id: str
+    rating: int
+    comment: Optional[str] = None
+    created_at: str
+
+class SubscriptionCreate(BaseModel):
+    plan_type: Literal["monthly", "yearly"]
+    amount: float = Field(gt=0)
+    payment_id: str
+
+class SubscriptionResponse(BaseModel):
+    id: str
+    user_id: str
+    plan_type: str
+    amount: float
+    start_date: str
+    end_date: str
+    is_active: bool
+    payment_id: Optional[str] = None
+
+class PaymentCreate(BaseModel):
+    amount: int = Field(gt=0)
+    currency: Literal["INR"] = "INR"
+    purpose: str
+    reference_id: Optional[str] = None
+
+class PaymentResponse(BaseModel):
+    id: str
+    user_id: str
+    order_id: str
+    amount: int
+    currency: str
+    status: PaymentStatus
+    purpose: str
+    reference_id: Optional[str] = None
+    created_at: str
+
+class PaymentVerify(BaseModel):
+    payment_id: str
+    order_id: str
+    signature: str
