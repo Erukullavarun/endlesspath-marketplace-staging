@@ -37,7 +37,7 @@ export const LoginPage = () => {
         <form onSubmit={handleSubmit} className="space-y-4">
           {challenge ? <div>
             <label className="text-slate-300 text-sm mb-2 block" htmlFor="login-otp">Verification code</label>
-            <p className="text-sm text-slate-400 mb-3">Enter the six-digit code sent to {challenge.destination}. It expires in 5 minutes.</p>
+            <p className="text-sm text-slate-400 mb-3">Enter the six-digit code sent to {challenge.destination}. It expires in {Math.ceil((challenge.expires_in || 300) / 60)} minute(s).</p>
             <input id="login-otp" data-testid="login-otp-input" inputMode="numeric" autoComplete="one-time-code"
               value={otp} onChange={e=>setOtp(e.target.value.replace(/[^0-9]/g,'').slice(0,6))}
               pattern="[0-9]{6}" required className="w-full bg-slate-950 border border-slate-800 rounded-lg p-3 text-slate-200"/>
