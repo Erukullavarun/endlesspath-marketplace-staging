@@ -6,6 +6,7 @@ test recipients. Provider calls are mocked in local tests.
 """
 import hashlib
 import hmac
+import logging
 import os
 import re
 import secrets
@@ -26,6 +27,16 @@ def mode():
     if value not in ("off","email","sms"):
         raise RuntimeError("OTP_MODE must be off, email, or sms")
     return value
+
+def required_for(user):
+    if mode()=="off":
+        return False
+    pilot=os.getenv("OTP_STAGING_PILOT_EMAIL","").strip().lower()
+    # A pilot is opt-in only on the password-protected staging site.
+    # Production always requires OTP when mode is enabled.
+    if os.getenv("STAGING_MODE")=="1" and pilot:
+        return str(user.get("email","")).strip().lower()==pilot
+    return True
 
 def signing_key():
     key = os.getenv("OTP_SIGNING_SECRET", "")
@@ -89,6 +100,45 @@ async def deliver(channel,recipient,code,challenge_id):
     except (httpx.HTTPError, ValueError):
         raise HTTPException(503,"Unable to deliver verification code. Try again later.")
 
+MC_BASE="https://cpaas.messagecentral.com/verification/v3"
+
+def messagecentral_enabled(channel):
+    return channel=="sms" and os.getenv("OTP_SMS_PROVIDER","2factor")=="messagecentral"
+
+async def mc_call(method,endpoint,params):
+    token=os.getenv("MC_AUTH_TOKEN","")
+    if not token:raise HTTPException(503,"SMS OTP delivery is not configured")
+    # OTP verification is passed as a query parameter by the provider. Never log request URLs.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    try:
+        async with httpx.AsyncClient(timeout=12,follow_redirects=False) as client:
+            response=await client.request(method,MC_BASE+endpoint,params=params,headers={"authToken":token})
+        result=response.json()
+        if not isinstance(result,dict):raise ValueError("Unexpected response")
+        return response.is_success,result
+    except (httpx.HTTPError,ValueError,TypeError):
+        raise HTTPException(503,"SMS verification service unavailable. Try again later.")
+
+async def mc_begin(recipient):
+    number=recipient[3:]
+    ok,result=await mc_call("POST","/send",{"countryCode":"91","mobileNumber":number,"flowType":"SMS","otpLength":"6"})
+    data=result.get("data")
+    if not ok or str(result.get("responseCode"))!="200" or not isinstance(data,dict):
+        raise HTTPException(503,"Unable to deliver verification code. Try again later.")
+    verification_id=str(data.get("verificationId") or "")
+    if not re.fullmatch(r"[0-9]{1,64}",verification_id):
+        raise HTTPException(503,"SMS verification service returned an invalid response.")
+    try: timeout=int(data.get("timeout",60))
+    except (ValueError,TypeError):timeout=60
+    return verification_id,max(1,min(timeout,300))
+
+async def mc_confirm(record,code):
+    ok,result=await mc_call("GET","/validateOtp",{"verificationId":record["provider_id"],"code":code})
+    data=result.get("data") or {}
+    return (ok and str(result.get("responseCode"))=="200" and isinstance(data,dict)
+        and str(data.get("verificationId"))==record["provider_id"]
+        and data.get("verificationStatus")=="VERIFICATION_COMPLETED")
+
 async def prepare_indexes(db):
     await db.otp_challenges.create_index("challenge_id",unique=True)
     await db.otp_challenges.create_index("expires_at",expireAfterSeconds=0)
@@ -110,7 +160,9 @@ async def begin(db,user):
     user_id=str(user["_id"])
     challenge=secrets.token_urlsafe(32)
     code=f"{secrets.randbelow(1000000):06d}"
-    doc={"challenge_id":challenge,"channel":channel,"code_digest":digest(challenge+":"+code),
+    managed=messagecentral_enabled(channel)
+    doc={"challenge_id":challenge,"channel":channel,"code_digest":None if managed else digest(challenge+":"+code),
+         "provider":"messagecentral" if managed else "local","provider_id":None,
          "expires_at":now+timedelta(minutes=5),"next_send":now+timedelta(seconds=60),
          "attempts_left":5,"delivered":False,"used":False}
     try:
@@ -120,21 +172,33 @@ async def begin(db,user):
         raise HTTPException(429,"Please wait 60 seconds before requesting a new code.")
     try:
         await limit_daily(db,recipient,now)
-        await deliver(channel,recipient,code,challenge)
-        await db.otp_challenges.update_one({"_id":user_id,"challenge_id":challenge},{"$set":{"delivered":True}})
+        timeout=300
+        updates={"delivered":True}
+        if managed:
+            provider_id,timeout=await mc_begin(recipient)
+            updates.update({"provider_id":provider_id,"expires_at":datetime.now(timezone.utc)+timedelta(seconds=timeout)})
+        else:
+            await deliver(channel,recipient,code,challenge)
+        await db.otp_challenges.update_one({"_id":user_id,"challenge_id":challenge},{"$set":updates})
     except HTTPException:
         # Failed provider attempts remain non-verifiable and obey the same cooldown.
         raise
-    return {"otp_required":True,"challenge_id":challenge,"channel":channel,"destination":masked,"expires_in":300}
+    return {"otp_required":True,"challenge_id":challenge,"channel":channel,"destination":masked,"expires_in":timeout}
 
 async def confirm(db,request):
     now=datetime.now(timezone.utc)
     filters={"challenge_id":request.challenge_id,"used":False,"delivered":True,
              "expires_at":{"$gt":now},"attempts_left":{"$gt":0}}
     record=await db.otp_challenges.find_one_and_update(filters,{"$inc":{"attempts_left":-1}},return_document=ReturnDocument.AFTER)
-    if not record or not hmac.compare_digest(record["code_digest"],digest(request.challenge_id+":"+request.code)):
+    if not record:
+        raise HTTPException(400,"Invalid or expired verification code")
+    if record.get("provider")=="messagecentral":
+        valid=messagecentral_enabled(record["channel"]) and bool(record.get("provider_id")) and await mc_confirm(record,request.code)
+    else:
+        valid=bool(record.get("code_digest")) and hmac.compare_digest(record["code_digest"],digest(request.challenge_id+":"+request.code))
+    if not valid:
         raise HTTPException(400,"Invalid or expired verification code")
     changed=await db.otp_challenges.update_one({"_id":record["_id"],"challenge_id":request.challenge_id,"used":False,
-          "expires_at":{"$gt":now}},{"$set":{"used":True,"used_at":now}})
+          "expires_at":{"$gt":datetime.now(timezone.utc)}},{"$set":{"used":True,"used_at":now}})
     if not changed.modified_count:raise HTTPException(400,"Invalid or expired verification code")
     return record["_id"],record["channel"]
