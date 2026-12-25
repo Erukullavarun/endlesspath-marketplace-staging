@@ -48,7 +48,7 @@ async def get_current_user(claims: dict = Depends(get_token_claims)):
     user = await db.users.find_one({"_id": document_id(claims["sub"])})
     if not user or not user.get("is_active", True):
         raise HTTPException(status_code=401, detail="Account unavailable")
-    if otp_login.mode() != "off" and claims.get("otp_verified") is not True:
+    if otp_login.required_for(user) and claims.get("otp_verified") is not True:
         raise HTTPException(status_code=401, detail="Verification required. Sign in again.")
     return {"sub": str(user["_id"]), "role": user["role"], "email": user["email"]}
 
@@ -120,7 +120,7 @@ async def login(credentials: UserLogin):
     if not user.get("is_active", True):
         raise HTTPException(status_code=403, detail="Account is inactive")
     
-    if otp_login.mode() != "off":
+    if otp_login.required_for(user):
         return await otp_login.begin(db,user)
     return await login_session(user, otp_verified=False)
 
@@ -130,7 +130,7 @@ async def verify_login_otp(request: otp_login.VerifyLoginOTP):
         raise HTTPException(503,"OTP verification is not configured")
     user_id,channel = await otp_login.confirm(db,request)
     user=await db.users.find_one({"_id":document_id(user_id)})
-    if not user or not user.get("is_active",True):
+    if not user or not user.get("is_active",True) or not otp_login.required_for(user):
         raise HTTPException(401,"Account unavailable")
     await db.users.update_one({"_id":user["_id"]},{"$set":{channel+"_verified":True}})
     return await login_session(user, otp_verified=True)
