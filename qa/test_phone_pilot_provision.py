@@ -42,7 +42,7 @@ def status(caplog):
     assert len(lines)==1
     line=lines[0]
     assert line.startswith(provision.LOG_PREFIX)
-    for secret in (PHONE,SUFFIX,provision.EMAIL,GATE,SIGNING,MC_TOKEN,"private-db-exception","private-hash"):
+    for secret in (PHONE,SUFFIX,provision.EMAIL,provision.EMAIL_2,GATE,SIGNING,MC_TOKEN,"private-db-exception","private-hash"):
         assert secret not in line
     result=json.loads(line.removeprefix(provision.LOG_PREFIX))
     assert all(type(v) is bool for k,v in result.items() if k!="reason")
@@ -146,9 +146,9 @@ def test_forced_concurrent_prechecks_empty_unique_insert_is_idempotent(closed,ca
     async def race():
         reads=0
         both_checked=asyncio.Event()
-        async def barrier(db,phone):
+        async def barrier(db,phone,email):
             nonlocal reads
-            rows=await original(db,phone)
+            rows=await original(db,phone,email)
             if reads<2:
                 assert not rows
                 reads+=1
@@ -182,3 +182,74 @@ def test_actual_startup_gate_blocks_registration_and_sms(closed,caplog,monkeypat
     assert c.get("/api/auth/me").status_code==401
     assert run(q.db.otp_challenges.count_documents({}))==0 and run(q.db.otp_limits.count_documents({}))==0
     assert not any("provision" in getattr(route,"path","") for route in server.app.routes)
+
+SECOND_PHONE="+919000008327"
+SECOND_SUFFIX="8327"
+
+def select_second(monkeypatch,phone=SECOND_PHONE,suffix=SECOND_SUFFIX):
+    monkeypatch.setenv("OTP_STAGING_PILOT_EMAIL",provision.EMAIL_2)
+    monkeypatch.setenv("OTP_STAGING_ALLOWED_PHONE",phone)
+    monkeypatch.setenv(provision.SUFFIX_FLAG,suffix)
+
+def test_second_fixture_actual_startup_preserves_first_and_gate(closed,caplog,monkeypatch):
+    q=closed
+    monkeypatch.setattr(server.app.state,"staging_login_only",True,raising=False)
+    run(server.startup_event())
+    assert status(caplog)["reason"]=="DEDICATED_CUSTOMER_CREATED"
+    first=run(q.db.users.find_one({"email":provision.EMAIL}))
+    select_second(monkeypatch)
+    caplog.clear()
+    run(server.startup_event())
+    result=status(caplog)
+    assert result["reason"]=="DEDICATED_CUSTOMER_CREATED" and result["first_fixture_present"]
+    second=run(q.db.users.find_one({"email":provision.EMAIL_2}))
+    assert second["_id"]!=first["_id"] and second[provision.MARKER_FIELD]==provision.MARKER_2
+    assert second["phone"]==SECOND_PHONE and second["role"]=="customer" and second["credits"]==5
+    assert second["password"]!=first["password"]
+    assert run(q.db.users.find_one({"email":provision.EMAIL}))==first
+    assert count(q)==5
+    assert invoke(q,caplog)["reason"]=="DEDICATED_CUSTOMER_ALREADY_EXISTS"
+    assert run(q.db.users.find_one({"email":provision.EMAIL_2}))==second
+    latest=caplog.records[-1].getMessage()
+    assert SECOND_PHONE not in latest and SECOND_SUFFIX not in latest and second["password"] not in latest
+    c=stage()
+    assert c.get("/api/auth/phone-pilot/capability").json()=={"enabled":False,"login_only":True}
+    assert c.post("/api/auth/phone-pilot/begin",json={"phone":SECOND_PHONE,"consent":True}).status_code==403
+    assert c.post("/api/auth/phone-pilot/verify",json={}).status_code==403
+    assert c.post("/api/auth/register",json={}).status_code==403
+    assert run(q.db.otp_challenges.count_documents({}))==0 and run(q.db.otp_limits.count_documents({}))==0
+
+def test_second_before_first_or_unmarked_first_fails_closed(closed,caplog,monkeypatch):
+    q=closed;select_second(monkeypatch)
+    assert invoke(q,caplog)["reason"]=="FIRST_FIXTURE_REQUIRED"
+    unmarked={"email":provision.EMAIL,"phone":PHONE,"role":"customer","is_active":True}
+    rid=run(q.db.users.insert_one(unmarked)).inserted_id
+    assert invoke(q,caplog)["reason"]=="FIRST_FIXTURE_REQUIRED"
+    assert count(q)==4 and provision.MARKER_FIELD not in run(q.db.users.find_one({"_id":rid}))
+    assert not run(q.db.users.find_one({"email":provision.EMAIL_2}))
+
+def test_second_reused_first_phone_blocked_and_first_unchanged(closed,caplog,monkeypatch):
+    q=closed;invoke(q,caplog)
+    first=run(q.db.users.find_one({"email":provision.EMAIL}))
+    select_second(monkeypatch,PHONE,SUFFIX)
+    assert invoke(q,caplog)["reason"]=="CUSTOMER_CONFLICT"
+    assert count(q)==4 and run(q.db.users.find_one({"email":provision.EMAIL}))==first
+
+def test_second_conflicts_with_other_role_and_arbitrary_third_email_denied(closed,caplog,monkeypatch):
+    q=closed;invoke(q,caplog)
+    other={"email":"fictional-provider@example.test","phone":"90000-08327","role":"provider","is_active":False}
+    rid=run(q.db.users.insert_one(other)).inserted_id
+    select_second(monkeypatch)
+    assert invoke(q,caplog)["reason"]=="CUSTOMER_CONFLICT"
+    assert run(q.db.users.find_one({"_id":rid}))["phone"]==other["phone"]
+    monkeypatch.setenv("OTP_STAGING_PILOT_EMAIL","ep-private-otp-customer-3@example.invalid")
+    assert invoke(q,caplog)["reason"]=="CONFIGURATION_NOT_SAFE"
+    assert count(q)==5
+
+def test_second_wrong_marker_not_idempotent(closed,caplog,monkeypatch):
+    q=closed;invoke(q,caplog)
+    select_second(monkeypatch)
+    wrong={"email":provision.EMAIL_2,"phone":SECOND_PHONE,"role":"customer","is_active":True,provision.MARKER_FIELD:provision.MARKER}
+    rid=run(q.db.users.insert_one(wrong)).inserted_id
+    assert invoke(q,caplog)["reason"]=="CUSTOMER_CONFLICT"
+    assert run(q.db.users.find_one({"_id":rid}))[provision.MARKER_FIELD]==provision.MARKER
