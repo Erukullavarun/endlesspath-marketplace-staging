@@ -2,8 +2,10 @@
 No account lookups or SMS provider calls in pre-response path; same opaque response for all phones.
 No new accounts. Re-check fixed pilot account/phone and challenge purpose before AND after OTP.
 """
-import asyncio, hmac, logging, os, re, secrets, time
-from datetime import datetime,timezone
+import asyncio, hashlib, hmac, logging, os, re, secrets, time
+from datetime import datetime,timezone,timedelta
+from dataclasses import dataclass
+from pymongo.errors import DuplicateKeyError
 from fastapi import HTTPException
 from typing import Literal
 from pydantic import BaseModel,Field,field_validator
@@ -42,6 +44,57 @@ def config():
 
 def enabled():return config() is not None
 
+@dataclass(frozen=True)
+class DirectRun:
+    key: str
+    purpose: str
+    expires: datetime
+
+def direct_run():
+    """Short-lived, separately authorized direct-stage pilot; never general login."""
+    if os.getenv("OTP_DIRECT_PHONE_PILOT") != "1" or os.getenv("OTP_SMS_PROVIDER") != "messagecentral":
+        return None
+    cfg=config()
+    if not cfg:return None
+    nonce=os.getenv("OTP_DIRECT_PHONE_PILOT_NONCE","")
+    raw=os.getenv("OTP_DIRECT_PHONE_PILOT_EXPIRES_UTC","")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}",nonce):return None
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z",raw):return None
+    try: expires=datetime.strptime(raw,"%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:return None
+    remaining=(expires-datetime.now(timezone.utc)).total_seconds()
+    if not 0<remaining<=900:return None
+    # Run key deliberately depends on nonce only: changing recipient/config cannot authorize a second send.
+    key=hashlib.sha256(("direct-phone-run:"+nonce).encode()).hexdigest()
+    purpose="direct_phone:"+otp_login.digest("direct-phone-purpose:"+nonce+":"+raw+":"+cfg[0]+":"+cfg[1])
+    return DirectRun(key,purpose,expires)
+
+def direct_enabled():return direct_run() is not None
+
+async def consume_direct_attempt(db,run,kind,peer):
+    """Durable, atomic per-run and per-peer budgets, no raw identities/IP or nonce."""
+    if run!=direct_run() or kind not in ("begin","verify"):
+        raise HTTPException(403,"Private phone sign-in unavailable")
+    # Small bounded budgets for an explicitly supervised single test attempt.
+    total,per_peer=(12,6) if kind=="begin" else (24,12)
+    for name,maximum in (("global",total),("peer:"+str(peer or "unknown")[:200],per_peer)):
+        key=otp_login.digest("direct-phone-limit:"+run.key+":"+kind+":"+name)
+        try:
+            await db.otp_limits.update_one({"_id":key},{"$setOnInsert":{"count":0,"expires_at":run.expires+timedelta(hours=1)}},upsert=True)
+        except DuplicateKeyError:
+            pass
+        result=await db.otp_limits.update_one({"_id":key,"count":{"$lt":maximum}},{"$inc":{"count":1}})
+        if not result.modified_count:raise HTTPException(429,"Too many sign-in attempts. Try again later.")
+
+async def claim_direct_send(db,run):
+    # Persist one irrevocable send authorization before the provider call. Do not release on timeout,
+    # failure or restart, because actual delivery may be unknown. No expiry: never reuse a nonce.
+    if run!=direct_run():return False
+    try:
+        await db.otp_limits.insert_one({"_id":run.key,"direct_send_claimed":True})
+        return True
+    except DuplicateKeyError:return False
+
 def issue_id():return secrets.token_urlsafe(32)
 def generic_ack(challenge):return {"otp_required":True,"challenge_id":challenge,"channel":"sms","expires_in":300,"message":"If this number is eligible, a verification code will arrive shortly."}
 
@@ -61,15 +114,21 @@ async def eligible_user(db, supplied_phone=None, expected_id=None):
     if channel!="sms" or recipient!=phone:return None
     return user
 
-async def try_begin(db,supplied_phone,challenge):
+async def try_begin(db,supplied_phone,challenge,direct=None):
     # Executed only after generic 202 response. A single global daily request cap (same for all numbers)
     # reduces review-gate abuse; existing destination daily cap and per-account cooldown remain.
     try:
-        if not enabled():return
+        if not enabled() or (direct is not None and direct!=direct_run()):return
         await otp_login.limit_daily(db,"phone-pilot-request-global",datetime.now(timezone.utc))
         user=await eligible_user(db,supplied_phone=supplied_phone)
         if not user:return
-        await otp_login.begin(db,user,purpose=PURPOSE,challenge_id=challenge)
+        if direct is not None:
+            if not await claim_direct_send(db,direct):return
+            async def send_guard():
+                return direct==direct_run() and bool(await eligible_user(db,supplied_phone=supplied_phone,expected_id=str(user["_id"]))) and direct==direct_run()
+            await otp_login.begin(db,user,purpose=direct.purpose,challenge_id=challenge,send_guard=send_guard)
+        else:
+            await otp_login.begin(db,user,purpose=PURPOSE,challenge_id=challenge)
     except Exception:
         # No personal data, exception text, provider URLs or verification identifiers logged.
         logging.getLogger(__name__).warning("Phone pilot delivery did not complete")
@@ -79,37 +138,44 @@ async def wait_failed_window(started):
     # does not disclose whether a provider lookup occurred. Protected QA only.
     await asyncio.sleep(max(0,13-(time.monotonic()-started)))
 
-async def confirm(db,request):
+async def confirm(db,request,direct=None):
     if not enabled():raise HTTPException(404,"Sign-in method unavailable")
     started=time.monotonic()
     try:
-        return await asyncio.wait_for(confirm_bound(db,request),timeout=12)
+        return await asyncio.wait_for(confirm_bound(db,request,direct),timeout=12)
     except Exception:
         await wait_failed_window(started)
         raise invalid() from None
 
-async def confirm_bound(db,request):
+async def confirm_bound(db,request,direct=None):
+    if direct is not None and direct!=direct_run():raise invalid()
     user=await eligible_user(db)
     if not user:raise invalid()
     cfg=config()
     if not cfg:raise invalid()
     binding=otp_login.digest("recipient:"+cfg[1]); uid=str(user["_id"])
     try:
-        verified_id,channel=await otp_login.confirm(db,request,purpose=PURPOSE,user_id=uid,recipient_binding=binding)
+        verified_id,channel=await otp_login.confirm(db,request,purpose=direct.purpose if direct is not None else PURPOSE,user_id=uid,recipient_binding=binding)
     except Exception:raise invalid() from None
     if channel!="sms" or not hmac.compare_digest(str(verified_id),uid):raise invalid()
     # Feature, identity binding and account state must remain valid as verification completes.
     current=await eligible_user(db,expected_id=uid)
     after=config()
+    if direct is not None and direct!=direct_run():raise invalid()
     if not current or not after or not hmac.compare_digest(otp_login.digest("recipient:"+after[1]),binding):raise invalid()
     return current
 
-def session_binding(user):
+def session_binding(user,direct=None):
     cfg=config()
     if not cfg:return None
+    if direct is not None:
+        if direct!=direct_run():return None
+        return "direct:"+otp_login.digest("direct-phone-session:"+direct.purpose+":"+str(user["_id"]))
     return otp_login.digest("phone-session:"+str(user["_id"])+":"+cfg[0]+":"+cfg[1])
 
 async def valid_session(db,user,claim):
     eligible=await eligible_user(db,expected_id=str(user["_id"]))
-    binding=session_binding(user)
+    direct=direct_run() if isinstance(claim,str) and claim.startswith("direct:") else None
+    if isinstance(claim,str) and claim.startswith("direct:") and direct is None:return False
+    binding=session_binding(user,direct)
     return bool(eligible and isinstance(claim,str) and binding and hmac.compare_digest(claim,binding))

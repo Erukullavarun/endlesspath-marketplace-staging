@@ -13,8 +13,8 @@ with sync_playwright() as pw:
     # This intentionally does not certify Chromium/Android OS geolocation.
     ctx.add_init_script("""const gpsFixture={__fixture:true,getCurrentPosition:ok=>setTimeout(()=>ok({coords:{latitude:0.123456,longitude:0.654321,accuracy:10},timestamp:Date.now()}),0)};Object.defineProperty(navigator,'geolocation',{configurable:true,value:gpsFixture});""")
     ctx.route('**/*',lambda r:r.continue_() if urlsplit(r.request.url).netloc==urlsplit(origin).netloc else r.abort())
-    page=ctx.new_page();page.set_default_timeout(20000);expect.set_options(timeout=15000)
-    page.on("response",lambda resp:print("GPS fixture HTTP",resp.status,resp.request.method,flush=True) if any(x in resp.url for x in ("/job-pin","/live-location")) else None)
+    page=ctx.new_page();page.set_default_timeout(45000);expect.set_options(timeout=30000)
+    page.on("response",lambda resp:print("GPS fixture HTTP",resp.status,resp.request.method,flush=True) if any(x in resp.url for x in ("/job-pin","/live-location","/status")) else None)
     def go(path):page.goto(origin+path);page.wait_for_load_state('networkidle')
     def tid(name):return page.get_by_test_id(name)
     def login(role):

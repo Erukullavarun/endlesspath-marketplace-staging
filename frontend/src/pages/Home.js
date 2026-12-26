@@ -23,7 +23,7 @@ const steps = [
 
 export const HomePage = () => {
   const navigate = useNavigate();
-  const {user,loading:authLoading}=useAuth();
+  const {user,loading:authLoading,qaLoginOnly}=useAuth();
   const userId=user?.id;
   const [categories, setCategories] = useState([]);
   const [search, setSearch] = useState('');
@@ -47,8 +47,8 @@ export const HomePage = () => {
         <section className="market-hero">
           <div className="market-hero-content">
             <div className="market-location"><MapPin size={17} aria-hidden="true" /> Vijayawada, Andhra Pradesh</div>
-            <h1>What can we help you with today?</h1>
-            <p>Discover local services, compare details and request an appointment in one place.</p>
+            <h1>Make your home feel like home.</h1>
+            <p>Book cleaning, AC care, repairs and everyday home services. Choose a service, compare listed prices and request a convenient appointment.</p>
             <form className="market-search market-hero-search" role="search" onSubmit={e => { e.preventDefault(); navigate(catalogueUrl({ search })); }}>
               <Search size={21} aria-hidden="true" />
               <label className="sr-only" htmlFor="home-service-search">Search local services</label>
@@ -57,20 +57,17 @@ export const HomePage = () => {
             </form>
             <div className="market-hero-links">
               <Link to="/services" data-testid="hero-browse-services-btn" className="market-text-link">Browse all services <ArrowRight size={16} /></Link>
-              <Link to="/register" data-testid="hero-become-provider-btn" className="market-text-link">Become a provider <ArrowRight size={16} /></Link>
+              {!qaLoginOnly&&<Link to="/register" data-testid="hero-become-provider-btn" className="market-text-link">Become a provider <ArrowRight size={16} /></Link>}
             </div>
           </div>
-          <div className="market-hero-art" aria-hidden="true">
-            <div className="market-art-ring market-art-ring-one"/><div className="market-art-ring market-art-ring-two"/>
-            <div className="market-art-tile market-art-tile-one"><Wrench size={42} strokeWidth={1.5}/></div>
-            <div className="market-art-tile market-art-tile-two"><CalendarDays size={52} strokeWidth={1.5}/></div>
-            <div className="market-art-tile market-art-tile-three"><Home size={40} strokeWidth={1.5}/></div>
+          <div className="market-hero-art market-hero-clean" aria-hidden="true">
+            <img src="/brand/home-cleaning-illustration.svg" alt="" />
           </div>
         </section>
 
         <section className="market-section" aria-labelledby="categories-heading">
           <div className="market-section-heading">
-            <div><p className="market-eyebrow">Explore</p><h2 id="categories-heading">Service categories</h2><p>Choose a category to see the available listings.</p></div>
+            <div><h2 id="categories-heading">What do you need today?</h2><p>Choose a category to see the available listings.</p></div>
             <Link to="/services" data-testid="view-all-services-btn" className="market-text-link">View all <ArrowRight size={16} /></Link>
           </div>
           {state === 'loading' ? <p role="status" className="market-status">Loading categories…</p> : state === 'error' ? <div role="alert" className="market-status"><p>Unable to load service categories.</p><button className="market-button market-button-outline" onClick={() => setAttempt(n => n + 1)}>Try again</button></div> : categories.length === 0 ? <div className="market-status"><p>No categories are listed yet.</p><Link className="market-text-link" to="/services">Browse the catalogue <ArrowRight size={16}/></Link></div> :
@@ -87,7 +84,7 @@ export const HomePage = () => {
           <p className="market-eyebrow">How it works</p><h2 id="steps-heading">From search to service</h2>
           <div className="market-steps-grid">{steps.map(({Icon,title,description},idx) => <div className="market-step" key={title}><div className="market-step-icon"><Icon size={21} strokeWidth={1.7} aria-hidden="true" /></div><div><p className="market-step-number">Step {idx+1}</p><h3>{title}</h3><p>{description}</p></div></div>)}</div>
         </section>
-        <section className="market-cta"><div><h2>Ready to get started?</h2><p>Sign in or register to request services and manage your bookings.</p></div><div className="market-cta-links"><Link to="/register" data-testid="cta-register-btn" className="market-button market-button-primary">Create account</Link><Link to="/services" data-testid="cta-services-btn" className="market-button market-button-outline">Explore services</Link></div></section>
+        <section className="market-cta"><div><h2>Ready to get started?</h2><p>Find a service and manage each booking in your account.</p></div><div className="market-cta-links">{!qaLoginOnly&&<Link to="/register" data-testid="cta-register-btn" className="market-button market-button-primary">Create account</Link>}<Link to="/services" data-testid="cta-services-btn" className="market-button market-button-outline">Explore services</Link></div></section>
         <MarketFooter />
       </div>
     </main>

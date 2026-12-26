@@ -1,5 +1,7 @@
 """Private review gate for staging only; application role authentication is separate."""
 import hashlib
+import json
+import re
 import hmac
 import os
 import time
@@ -13,14 +15,14 @@ from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 COOKIE = "ep_review"
 PAGE = """<!doctype html><html lang="en"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Endless Path private review</title><main style="max-width:30rem;margin:12vh auto;font:16px system-ui;padding:1rem"><h1>Private review</h1><p>Use the review code to access the test website.</p><form method="post" action="/__review"><label>Review code <input type="password" name="code" required autocomplete="off"></label> <button>Continue</button></form></main></html>"""
 
-def install_staging_gate(app, *, login_only=False, authorize=None):
+def install_staging_gate(app, *, login_only=False, authorize=None, direct_pilot_enabled=None):
     secret = os.environ.get("STAGING_ACCESS_PASSWORD", "")
     if len(secret) < 32:
         raise RuntimeError("Staging requires a separate strong review password.")
     if login_only:
         if authorize is None:
             raise RuntimeError("Login-only staging requires an active-account authorizer.")
-        install_login_only_gate(app, authorize)
+        install_login_only_gate(app, authorize, direct_pilot_enabled)
         return
     def signature(expiry):
         return hmac.new(secret.encode(), f"review:{expiry}".encode(), hashlib.sha256).hexdigest()
@@ -80,7 +82,7 @@ async def consume_login_attempt(db, email, peer):
             raise HTTPException(429,"Too many sign-in attempts. Try again later.")
 
 
-def install_login_only_gate(app, authorize):
+def install_login_only_gate(app, authorize, direct_pilot_enabled=None):
     """No review-code page: only signed-in existing authorized QA users access APIs.
 
     The publicly reachable login shell has no actual service/customer data.
@@ -88,6 +90,9 @@ def install_login_only_gate(app, authorize):
     without the appropriate app authentication. Existing role guards still run.
     """
     app.state.staging_login_only=True
+    def direct_enabled():
+        try:return bool(direct_pilot_enabled and direct_pilot_enabled())
+        except Exception:return False
     headers={"Cache-Control":"no-store, private","X-Robots-Tag":"noindex,nofollow"}
     def deny(status=401,detail="Sign in to the private QA app"):
         return JSONResponse({"detail":detail},status_code=status,headers=headers)
@@ -98,12 +103,32 @@ def install_login_only_gate(app, authorize):
         if path=="/healthz" and method=="GET":
             return await call_next(request)
         if path=="/api/auth/phone-pilot/capability" and method=="GET":
-            return JSONResponse({"enabled":False,"login_only":True},headers=headers)
+            return JSONResponse({"enabled":direct_enabled(),"login_only":True},headers=headers)
         if path=="/api/auth/login" and method=="POST":
             try:
                 length=int(request.headers.get("content-length","0"))
             except ValueError:return deny(400,"Invalid sign-in request")
             if length>8192 or length<0:return deny(413,"Invalid sign-in request")
+            response=await call_next(request)
+        elif path in ("/api/auth/phone-pilot/begin","/api/auth/phone-pilot/verify") and method=="POST" and direct_enabled():
+            # Reject chunked/oversized bodies; the HTTP server must enforce framing. Validate the
+            # actual body too, and never echo malformed fields (phone/code) in error responses.
+            try:
+                if request.headers.get("transfer-encoding") or request.headers.get("content-type","").split(";")[0].strip().lower()!="application/json":
+                    return deny(400,"Invalid sign-in request")
+                length=int(request.headers.get("content-length","0"))
+                if not 0<length<=2048:return deny(413,"Invalid sign-in request")
+                raw=await request.body()
+                if len(raw)!=length:return deny(400,"Invalid sign-in request")
+                obj=json.loads(raw)
+                if not isinstance(obj,dict):return deny(400,"Invalid sign-in request")
+                if path.endswith("/begin"):
+                    valid=set(obj)=={"phone","consent"} and isinstance(obj["phone"],str) and 1<=len(obj["phone"])<=40 and obj["consent"] is True
+                else:
+                    valid=set(obj)=={"challenge_id","code"} and isinstance(obj["challenge_id"],str) and bool(re.fullmatch(r"[A-Za-z0-9_-]{32,100}",obj["challenge_id"])) and isinstance(obj["code"],str) and bool(re.fullmatch(r"[0-9]{6}",obj["code"]))
+                if not valid:return deny(400,"Invalid sign-in request")
+            except (ValueError,UnicodeDecodeError,TypeError):
+                return deny(400,"Invalid sign-in request")
             response=await call_next(request)
         elif path in ("/api/auth/register","/api/auth/otp/verify","/api/auth/phone-pilot/begin","/api/auth/phone-pilot/verify"):
             return deny(403,"Private QA uses existing approved accounts; this action is disabled")

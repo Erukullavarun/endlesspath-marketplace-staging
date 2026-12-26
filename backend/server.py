@@ -149,22 +149,36 @@ async def phone_pilot_capability(response: Response):
     return {"enabled": phone_pilot.enabled()}
 
 @api_router.post("/auth/phone-pilot/begin",status_code=202)
-async def begin_phone_pilot(request: phone_pilot.PhoneRequest, background_tasks: BackgroundTasks, response: Response):
+async def begin_phone_pilot(request: phone_pilot.PhoneRequest, background_tasks: BackgroundTasks, response: Response, http_request: Request):
     if not phone_pilot.enabled():
         raise HTTPException(404,"Sign-in method unavailable")
     response.headers["Cache-Control"]="no-store, private"
+    direct=None
+    if getattr(http_request.app.state,"staging_login_only",False):
+        direct=phone_pilot.direct_run()
+        if direct is None:raise HTTPException(403,"Private phone sign-in unavailable")
+        try:await phone_pilot.consume_direct_attempt(db,direct,"begin",http_request.client.host if http_request.client else "unknown")
+        except HTTPException:raise
+        except Exception:raise HTTPException(503,"Sign-in unavailable")
     challenge=phone_pilot.issue_id()
     # Send the same response before the protected background task looks up any account or calls a provider.
-    background_tasks.add_task(phone_pilot.try_begin,db,request.phone,challenge)
+    background_tasks.add_task(phone_pilot.try_begin,db,request.phone,challenge,direct)
     return phone_pilot.generic_ack(challenge)
 
 @api_router.post("/auth/phone-pilot/verify")
-async def verify_phone_pilot(request: otp_login.VerifyLoginOTP, response: Response):
+async def verify_phone_pilot(request: otp_login.VerifyLoginOTP, response: Response, http_request: Request):
     response.headers["Cache-Control"]="no-store, private"
-    user=await phone_pilot.confirm(db,request)
+    direct=None
+    if getattr(http_request.app.state,"staging_login_only",False):
+        direct=phone_pilot.direct_run()
+        if direct is None:raise HTTPException(403,"Private phone sign-in unavailable")
+        try:await phone_pilot.consume_direct_attempt(db,direct,"verify",http_request.client.host if http_request.client else "unknown")
+        except HTTPException:raise
+        except Exception:raise HTTPException(503,"Sign-in unavailable")
+    user=await phone_pilot.confirm(db,request,direct)
     # The only possible successful account is the already-created, active customer pilot.
     changed=await db.users.update_one({"_id":user["_id"],"role":"customer","is_active":True,"email":user["email"],"phone":user["phone"]},{"$set":{"sms_verified":True}})
-    binding=phone_pilot.session_binding(user)
+    binding=phone_pilot.session_binding(user,direct)
     if not changed.matched_count or not binding or not await phone_pilot.valid_session(db,user,binding):raise phone_pilot.invalid()
     return await login_session(user, otp_verified=True, phone_pilot_binding=binding)
 
@@ -1183,10 +1197,13 @@ async def healthz():
 if os.getenv("STAGING_MODE") == "1":
     from staging_gate import install_staging_gate
     async def authorize_staging_token(token):
-        return await get_current_user(decode_token(token))
+        claims=decode_token(token)
+        if "phone_pilot_binding" in claims and not str(claims["phone_pilot_binding"]).startswith("direct:"):
+            raise HTTPException(401,"Sign-in unavailable")
+        return await get_current_user(claims)
     # This private staging deployment uses direct existing-account login.
     # All other environments retain their existing route access behavior.
-    install_staging_gate(app, login_only=True, authorize=authorize_staging_token)
+    install_staging_gate(app, login_only=True, authorize=authorize_staging_token, direct_pilot_enabled=phone_pilot.direct_enabled)
 
 frontend_build = os.getenv("FRONTEND_BUILD_DIR")
 if frontend_build:

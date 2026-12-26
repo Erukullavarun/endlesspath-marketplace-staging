@@ -138,3 +138,11 @@
   .market-field select{padding:8px 6px;font-size:16px;}
   .market-results-heading{margin:17px 0 12px;}
 }
+
+/* Approved cleanup identity: one useful visual instead of floating gradients. */
+.market-hero{background:#dfeade;border-color:#d4e2d2;gap:20px;}
+.market-hero h1{color:#173c31;letter-spacing:-.045em;font-weight:650;}
+.market-hero-clean{display:flex;align-items:center;justify-content:center;min-height:0;}
+.market-hero-clean img{display:block;width:100%;max-width:360px;height:auto;}
+@media(max-width:899px){.market-hero-clean img{max-width:190px;}.market-hero-clean{margin-top:0}.market-hero h1{font-size:clamp(1.9rem,7vw,2.5rem);}}
+@media(max-width:650px){.market-hero-clean{display:none}.market-hero{gap:8px}.market-category-grid{grid-template-columns:repeat(2,minmax(0,1fr));}}

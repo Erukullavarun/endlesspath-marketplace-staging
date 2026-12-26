@@ -1,8 +1,8 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import BookingNotifications from './BookingNotifications';
-import { Link, useLocation } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { Home, Search, User, Bell, Menu } from 'lucide-react';
+import { Home, Search, User, Bell, Menu, LogOut, ChevronDown } from 'lucide-react';
 
 const useMarketRoute = () => ['/', '/about', '/services'].includes(useLocation().pathname);
 
@@ -53,7 +53,7 @@ export const MobileNav = () => {
   const navItems = getNavItems();
 
   return (
-    <nav aria-label="Mobile navigation" className={`${isMarket ? 'market-mobile-nav' : 'bg-slate-900/90 border-slate-800'} md:hidden fixed bottom-0 left-0 right-0 backdrop-blur-lg border-t p-4 flex justify-around items-center z-50`}>
+    <nav aria-label="Mobile navigation" className={`${isMarket ? 'market-mobile-nav' : 'bg-slate-900/90 border-slate-800'} lg:hidden fixed bottom-0 left-0 right-0 backdrop-blur-lg border-t p-4 flex justify-around items-center z-50`}>
       {navItems.map((item) => (
         <Link
           key={item.path}
@@ -73,18 +73,31 @@ export const MobileNav = () => {
 export const Navbar = () => {
   const { user, logout, qaLoginOnly } = useAuth();
   const isMarket = useMarketRoute();
+  const [accountOpen, setAccountOpen] = useState(false);
+  const { pathname } = useLocation();
+  const navigate=useNavigate();
+  useEffect(()=>setAccountOpen(false),[pathname,user?.id]);
 
   return (
     <header className={`${isMarket ? 'market-navbar' : 'bg-slate-950/80 border-slate-800'} sticky top-0 z-50 backdrop-blur-md border-b`}>
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4">
         <div className="flex justify-between items-center">
           <Link to="/" data-testid="logo-link" className="flex items-center gap-2">
-            <img src={isMarket ? '/brand/endless-path-wordmark.svg' : '/brand/endless-path-wordmark-reverse.svg'} alt="Endless Path" width="172" height="44" className="max-w-[45vw] h-auto" />
+            <img src="/brand/endless-path-wordmark.svg" alt="Endless Path" width="172" height="44" className="max-w-[45vw] h-auto" />
           </Link>
 
           {user&&['customer','provider'].includes(user.role)&&<BookingNotifications key={user.role+':'+user.id} role={user.role}/>}
-          <Link to="/account-deletion" data-testid="mobile-account-deletion-link" className="md:hidden text-xs text-slate-300 underline text-right max-w-[92px]">Account deletion</Link>
-          <nav className="hidden md:flex items-center gap-4">
+          {!user?<Link to="/account-deletion" data-testid="mobile-account-deletion-link" className="lg:hidden text-xs text-slate-300 underline text-right max-w-[92px]">Account deletion</Link>:<div className="lg:hidden relative shrink-0" data-testid="mobile-account-menu" onKeyDown={event=>{if(event.key==='Escape'){setAccountOpen(false);event.currentTarget.querySelector('button')?.focus();}}}>
+            <button type="button" aria-label="Account options" aria-expanded={accountOpen} aria-controls="mobile-account-options" data-testid="mobile-account-toggle" onClick={()=>setAccountOpen(value=>!value)} className={`min-h-[44px] min-w-[44px] flex items-center justify-center gap-1 rounded-lg border ${isMarket?'border-slate-300 text-slate-800 bg-white':'border-slate-700 text-slate-100 bg-slate-900'}`}>
+              <User size={20} aria-hidden="true"/><ChevronDown size={14} aria-hidden="true"/>
+            </button>
+            {accountOpen&&<div id="mobile-account-options" className="absolute right-0 top-[calc(100%+8px)] w-52 bg-slate-950 border border-slate-700 text-slate-100 rounded-lg shadow-lg p-2 z-[85]">
+              <div className="px-2 py-2 mb-1 text-xs text-slate-400 truncate border-b border-slate-700">{user.full_name}</div>
+              <Link to="/account-deletion" data-testid="mobile-account-deletion-link" onClick={()=>setAccountOpen(false)} className="min-h-[44px] flex items-center px-2 text-sm rounded hover:bg-slate-800 focus:bg-slate-800">Account deletion</Link>
+              <button type="button" data-testid="mobile-logout-btn" onClick={()=>{setAccountOpen(false);logout();navigate('/login',{replace:true});}} className="min-h-[44px] w-full flex items-center gap-2 px-2 text-sm rounded hover:bg-slate-800 focus:bg-slate-800"><LogOut size={16} aria-hidden="true"/>Sign out</button>
+            </div>}
+          </div>}
+          <nav className="hidden lg:flex items-center gap-4">
             <Link to="/account-deletion" data-testid="nav-account-deletion" className="text-slate-300 hover:text-white text-sm underline whitespace-nowrap">Account deletion</Link>
             {!user ? (
               <>

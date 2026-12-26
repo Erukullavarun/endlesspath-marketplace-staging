@@ -40,7 +40,7 @@ export const LoginPage = () => {
         ? (challenge ? await confirmPhonePilot(challenge.challenge_id,otp) : await beginPhonePilot(phone,consent))
         : (challenge ? await confirmOtp(challenge.challenge_id, otp) : await login(email, password));
       if (user.otp_required) { setChallenge(user); setPassword(''); setPhone(''); setConsent(false); return; }
-      toast.success('Login successful!');
+      toast.success('Signed in');
       if (new URLSearchParams(window.location.search).get('next') === 'account-deletion') navigate('/account-deletion');
       else if (user.role === 'customer') navigate('/customer/dashboard');
       else if (user.role === 'provider') navigate('/provider/dashboard');
@@ -53,11 +53,13 @@ export const LoginPage = () => {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-4">
-      <div className="glass-card p-8 w-full max-w-md">
-        <h2 className="text-3xl font-heading font-bold gradient-text mb-6">Welcome Back</h2>
-        {phonePilot&&!challenge&&<div role="group" aria-label="Sign-in method" className="flex gap-2 mb-4"><button type="button" data-testid="phone-pilot-tab" aria-pressed={method==='phone'} disabled={loading} className={method==='phone'?'btn-primary flex-1':'btn-secondary flex-1'} onClick={()=>switchMethod('phone')}>Mobile OTP test</button><button type="button" data-testid="password-tab" aria-pressed={method==='password'} disabled={loading} className={method==='password'?'btn-primary flex-1':'btn-secondary flex-1'} onClick={()=>switchMethod('password')}>Email & password</button></div>}
-        <form onSubmit={handleSubmit} className="space-y-4">
+    <div className="role-auth-shell">
+      <div className="glass-card role-auth-card">
+        <img className="auth-mark" src="/brand/endless-path-app-icon.svg" alt="Endless Path"/>
+        <h2 className="text-3xl font-heading font-bold gradient-text mb-6">{challenge?'Verify your number':method==='phone'&&phonePilot?'Your home, handled.':'Welcome Back'}</h2>
+        <p className="auth-intro">{method==='phone'&&phonePilot?'Sign in using your approved mobile number.':'Sign in to manage your service bookings and account.'}</p>
+        {phonePilot&&!challenge&&<div role="group" aria-label="Sign-in method" className="auth-phone-tabs flex gap-2 mb-4"><button type="button" data-testid="phone-pilot-tab" aria-pressed={method==='phone'} disabled={loading} className={method==='phone'?'btn-primary flex-1':'btn-secondary flex-1'} onClick={()=>switchMethod('phone')}>Mobile number</button><button type="button" data-testid="password-tab" aria-pressed={method==='password'} disabled={loading} className={method==='password'?'btn-primary flex-1':'btn-secondary flex-1'} onClick={()=>switchMethod('password')}>Account sign-in</button></div>}
+        <form onSubmit={handleSubmit} className="auth-form space-y-4">
           {challenge ? <div>
             <label className="text-slate-300 text-sm mb-2 block" htmlFor="login-otp">Verification code</label>
             <p className="text-sm text-slate-400 mb-3">{method==='phone' ? "If this number is eligible, a verification code will arrive shortly. Enter the six digits from your SMS. Never share your code." : `Enter the six-digit code sent to ${challenge.destination}. It expires in ${Math.ceil((challenge.expires_in || 300) / 60)} minute(s).`}</p>
@@ -71,12 +73,12 @@ export const LoginPage = () => {
           <label className="flex gap-2 items-start text-sm text-slate-300"><input type="checkbox" data-testid="phone-pilot-consent" checked={consent} onChange={e=>setConsent(e.target.checked)} required className="mt-1"/>I request one test SMS to my approved mobile number.</label>
           </> : <>
           <div>
-            <label className="text-slate-300 text-sm mb-2 block">Email</label>
+            <label className="text-slate-300 text-sm mb-2 block" htmlFor="login-email">Email</label>
             <div className="relative">
               <Mail className="absolute left-3 top-3 text-slate-500" size={20} />
               <input
                 type="email"
-                data-testid="login-email-input"
+                id="login-email" autoComplete="username" data-testid="login-email-input"
                 value={email}
                 onChange={(e) => {touched.current=true;setEmail(e.target.value);}}
                 className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-10 pr-4 py-3 text-slate-200 focus:ring-2 focus:ring-violet-500 focus:border-transparent outline-none transition-all placeholder:text-slate-600"
@@ -86,12 +88,12 @@ export const LoginPage = () => {
             </div>
           </div>
           <div>
-            <label className="text-slate-300 text-sm mb-2 block">Password</label>
+            <label className="text-slate-300 text-sm mb-2 block" htmlFor="login-password">Password</label>
             <div className="relative">
               <Lock className="absolute left-3 top-3 text-slate-500" size={20} />
               <input
                 type="password"
-                data-testid="login-password-input"
+                id="login-password" autoComplete="current-password" data-testid="login-password-input"
                 value={password}
                 onChange={(e) => {touched.current=true;setPassword(e.target.value);}}
                 className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-10 pr-4 py-3 text-slate-200 focus:ring-2 focus:ring-violet-500 focus:border-transparent outline-none transition-all placeholder:text-slate-600"

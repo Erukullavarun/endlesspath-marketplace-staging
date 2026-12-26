@@ -1,3 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="Endless Path">
-<rect width="512" height="512" fill="#075C50"/><g transform="translate(79.5696 68.0633) scale(3.835443)"><path d="M 19 49 V 35 C 19 23 27 15 39 15 H 52 C 64 15 73 24 73 36 C 73 48 65 57 52 57 H 38 C 31 57 25 63 25 70 C 25 77 31 83 38 83 H 60" fill="none" stroke="#FFFFFF" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/></g>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 96 96" role="img" aria-label="Endless Path home services icon">
+<rect x="0" y="0" width="96" height="96" rx="23" fill="#075c50"/>
+<path d="M18 46 48 21l30 25M25 42v30h46V42" stroke="#fff" stroke-width="5.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M51 41 39 61" stroke="#fff" stroke-width="5" stroke-linecap="round"/>
+<path d="m34 58 12 6-2 10H27z" fill="#aee2c5" stroke="#fff" stroke-width="2.5" stroke-linejoin="round"/>
+<path d="M62 34c0 5-2 7-7 7 5 0 7 2 7 7 0-5 2-7 7-7-5 0-7-2-7-7Z" fill="#aee2c5"/>
 </svg>

@@ -16,7 +16,10 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 export const CustomerDashboard = () => {
   const { user, refetchUser } = useAuth();
   const [subscription, setSubscription] = useState(null);
-  const [recentBookings, setRecentBookings] = useState([]);
+  const [bookingSnapshot, setBookingSnapshot] = useState(null);
+  const [bookingsError, setBookingsError] = useState(false);
+  const recentBookings = (bookingSnapshot || []).slice().sort((a,b) => String(b.created_at || '').localeCompare(String(a.created_at || ''))).slice(0,5);
+  const completedBookings = bookingSnapshot?.filter(booking => booking.status === 'completed').length;
   const [paymentBusy,setPaymentBusy]=useState(false);
   const [checkoutVersion,setCheckoutVersion]=useState(0);
   const [paymentConfig,setPaymentConfig]=useState(disabledCashfree);
@@ -39,9 +42,12 @@ export const CustomerDashboard = () => {
   const fetchRecentBookings = async () => {
     try {
       const response = await axios.get(`${API}/bookings/customer/me`);
-      setRecentBookings(response.data.slice(0, 5));
+      if (!Array.isArray(response.data)) throw new Error('Invalid booking response');
+      setBookingSnapshot(response.data);
+      setBookingsError(false);
     } catch (error) {
-      console.error('Failed to fetch bookings:', error);
+      setBookingSnapshot(null);
+      setBookingsError(true);
     }
   };
 
@@ -58,7 +64,16 @@ export const CustomerDashboard = () => {
   return (
     <div className="min-h-screen py-8 pb-24 md:pb-8">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <h1 className="text-4xl font-heading font-bold gradient-text mb-8">Dashboard</h1>
+        <h1 className="text-4xl font-heading font-bold gradient-text mb-6">Dashboard</h1>
+        <section aria-label="Account summary" className="glass-card p-5 mb-6">
+          <p className="text-sm text-slate-400">Your account</p>
+          <h2 className="text-xl font-semibold">{user?.full_name || 'Customer'}</h2>
+          <div className="ep-account-links mt-4">
+            <a href="/customer/bookings" data-testid="dashboard-my-bookings">Booking history</a>
+            <a href="/services" data-testid="dashboard-find-service">Find a service</a>
+            <a href="/account-deletion" data-testid="dashboard-account-settings">Account deletion</a>
+          </div>
+        </section>
 
         <p className="text-sm text-amber-300 mb-3">{paymentConfig.mode==='sandbox'?'Sandbox payments only. No real money collected.':paymentConfig.mode==='production'?'Online checkout is available only for approved physical services; digital subscriptions are not enabled.':'Online payments are not enabled.'}</p>
         <PendingCheckouts key={checkoutVersion} onPaid={async()=>{await fetchSubscription();await fetchRecentBookings();await refetchUser();}} />
@@ -79,10 +94,13 @@ export const CustomerDashboard = () => {
               <div className="w-12 h-12 rounded-full bg-gradient-to-r from-violet-500 to-cyan-500 flex items-center justify-center">
                 <Calendar className="text-white" size={24} />
               </div>
-              <span className="text-xs text-slate-400">This Month</span>
+              <span className="text-xs text-slate-400">Booking history</span>
             </div>
-            <p className="text-3xl font-bold gradient-text">{recentBookings.length}</p>
+            <p className="text-3xl font-bold gradient-text" data-testid="dashboard-total-bookings">{bookingSnapshot === null ? '—' : bookingSnapshot.length}{bookingSnapshot?.length === 100 ? '+' : ''}</p>
             <p className="text-slate-400 text-sm">Bookings</p>
+            <p className="text-slate-400 text-sm mt-2" data-testid="dashboard-completed-bookings">{bookingSnapshot === null ? '—' : completedBookings} completed{bookingSnapshot?.length === 100 ? ' (loaded)' : ''}</p>
+            {bookingsError && <p role="status" className="text-amber-200 text-sm mt-2">Booking totals unavailable</p>}
+            {bookingSnapshot?.length === 100 && <p className="text-slate-400 text-xs mt-2">Showing the available 100 booking records.</p>}
           </div>
 
           <div className="glass-card p-6">
@@ -166,7 +184,11 @@ export const CustomerDashboard = () => {
 
         <div className="glass-card p-6">
           <h2 className="text-2xl font-heading font-bold mb-6">Recent Bookings</h2>
-          {recentBookings.length === 0 ? (
+          {bookingsError ? (
+            <div className="text-center py-8">Booking history unavailable. <button type="button" className="text-violet-400 underline" onClick={fetchRecentBookings}>Retry</button></div>
+          ) : bookingSnapshot === null ? (
+            <p role="status" className="text-slate-400 text-center py-8">Loading bookings…</p>
+          ) : recentBookings.length === 0 ? (
             <p className="text-slate-400 text-center py-8">No bookings yet</p>
           ) : (
             <div className="space-y-4">

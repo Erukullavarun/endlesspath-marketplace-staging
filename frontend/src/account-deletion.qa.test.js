@@ -7,7 +7,7 @@ import { AccountDeletionPage, AdminAccountDeletionRequestsPage } from './pages/A
 import { Navbar } from './components/Layout';
 
 jest.mock('axios', ()=>({__esModule:true,default:{defaults:{headers:{common:{}}},get:jest.fn(),post:jest.fn()}}));
-jest.mock('react-router-dom',()=>({useLocation:()=>({pathname:'/'}),Link:({children,to,...props})=><a href={to} {...props}>{children}</a>}));
+jest.mock('react-router-dom',()=>({useLocation:()=>({pathname:'/'}),useNavigate:()=>jest.fn(),Link:({children,to,...props})=><a href={to} {...props}>{children}</a>}));
 let root,div;
 const user={id:'fictional-account',full_name:'Fictional Test User',role:'customer'};
 const blank={status:'not_requested',deletion_completed:false,finalisation_available:false,known_blockers:[]};

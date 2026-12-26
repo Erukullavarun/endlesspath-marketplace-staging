@@ -113,3 +113,27 @@ test('provider catalogue error offers retry rather than misleading empty state',
   expect(div.querySelector('[role="alert"]').textContent).toContain('Unable to retrieve your services');
   expect(div.textContent).not.toContain('No services yet');
 });
+
+test('customer dashboard counts all returned bookings and completed jobs while listing the latest five', async () => {
+  const {CustomerDashboard}=require('./pages/Customer');
+  const bookings=Array.from({length:8},(_,i)=>({id:'fictional-'+i,service_title:'Fictional service '+i,provider_name:'Fictional provider',status:i<3?'completed':'pending',scheduled_date:'2026-12-01T00:00:00Z',created_at:'2026-12-0'+(i+1)+'T00:00:00Z'}));
+  localStorage.setItem('token','fictional-test-token');
+  axios.get.mockImplementation(url=>Promise.resolve({data:url.endsWith('/auth/me')?fakeUser:url.endsWith('/bookings/customer/me')?bookings:url.endsWith('/cashfree/checkouts')?[]:url.endsWith('/cashfree/config')?{mode:'disabled'}:null}));
+  await render(<CustomerDashboard/>);
+  expect(div.querySelector('[data-testid="dashboard-total-bookings"]').textContent).toBe('8');
+  expect(div.querySelector('[data-testid="dashboard-completed-bookings"]').textContent).toContain('3 completed');
+  expect(div.querySelectorAll('[data-testid^="booking-fictional-"]').length).toBe(5);
+  expect(div.querySelector('[data-testid="booking-fictional-7"]')).not.toBeNull();
+  expect(div.querySelector('[data-testid="booking-fictional-0"]')).toBeNull();
+  expect(div.querySelector('a[href="/customer/bookings"]')).not.toBeNull();
+});
+
+test('failed customer booking fetch reports unavailable rather than fabricating a zero count', async () => {
+  const {CustomerDashboard}=require('./pages/Customer');
+  axios.get.mockImplementation(url=>url.endsWith('/bookings/customer/me')?Promise.reject(new Error('Fictional outage')):Promise.resolve({data:url.endsWith('/cashfree/checkouts')?[]:url.endsWith('/cashfree/config')?{mode:'disabled'}:null}));
+  await render(<CustomerDashboard/>);
+  expect(div.textContent).toContain('Booking totals unavailable');
+  expect(div.textContent).toContain('Booking history unavailable');
+  expect(div.querySelector('[data-testid="dashboard-total-bookings"]').textContent).toBe('—');
+  expect(div.textContent).not.toContain('No bookings yet');
+});

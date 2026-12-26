@@ -1,1 +1,68 @@
-/* Empty App.css - styles handled by index.css */
+/* Endless Path service-first design tokens; visual craft informed by Unslop, Damir Sokolovsky
+ * https://github.com/heydamir/unslop (CC BY 4.0). Original app UI. */
+:root,.dark,.App {
+  --background: 120 12% 97%; --foreground: 155 19% 20%;
+  --card: 0 0% 100%; --card-foreground: 155 19% 20%;
+  --popover: 0 0% 100%; --popover-foreground: 155 19% 20%;
+  --primary: 171 86% 19%; --primary-foreground: 0 0% 100%;
+  --secondary: 138 20% 94%; --secondary-foreground: 155 24% 24%;
+  --muted: 138 14% 94%; --muted-foreground: 152 10% 37%;
+  --accent: 145 24% 91%; --accent-foreground: 155 26% 23%;
+  --border: 142 15% 84%; --input: 142 15% 82%; --ring: 168 62% 33%;
+  --radius: .65rem;
+}
+html,body,.App{background:#f5f7f4!important;background-image:none!important;color:#23392f;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif; color-scheme:light}
+.App h1,.App h2,.App h3,.App h4,.App h5,.App h6{font-family:inherit;letter-spacing:-.025em}
+.App .gradient-text{background:none!important;background-image:none!important;color:#163f35!important;-webkit-text-fill-color:initial!important}
+.App .glass-card{background:#fff!important;border:1px solid #dce5dc!important;border-radius:13px!important;box-shadow:none!important;backdrop-filter:none!important}
+.App .btn-primary,.btn-primary{background:#075c50!important;background-image:none!important;color:white!important;box-shadow:none!important;border-radius:10px!important;transform:none!important;min-height:44px}
+.App .btn-primary:disabled,.btn-primary:disabled{opacity:.55;cursor:not-allowed}
+.App .btn-secondary,.btn-secondary{background:#fff!important;color:#075c50!important;border-color:#b9cfc1!important;border-radius:10px!important;min-height:44px}
+.App .btn-ghost{color:#3e6152!important}
+.App [class*="bg-gradient-to-"][class*="from-violet"]{background:#075c50!important;background-image:none!important}
+.App .bg-slate-950,.App .bg-slate-900,.App .bg-slate-800,.App [class*="bg-slate-950/"],.App [class*="bg-slate-900/"]{background-color:#f4f7f3!important}
+.App header,.App header [id="mobile-account-options"],.App nav[aria-label="Mobile navigation"]{background-color:white!important;border-color:#dce5dc!important}
+.App header img{max-width:min(45vw,172px)}
+.App .bg-slate-700{background:#e2ece4!important}
+.App .border-slate-800,.App .border-slate-700,.App .border-slate-300,.App [class*="border-slate-800/"]{border-color:#d0ddd2!important}
+.App .text-slate-100,.App .text-slate-200,.App .text-slate-300{color:#27453a!important}
+.App .text-slate-400,.App .text-slate-500,.App .text-slate-600{color:#526b5e!important}
+.App .text-violet-100,.App .text-violet-300,.App .text-violet-400,.App .text-cyan-300,.App .text-cyan-400{color:#075c50!important}
+.App .text-emerald-200,.App .text-emerald-300,.App .text-green-400{color:#276244!important}
+.App .text-amber-200,.App .text-amber-300,.App .text-yellow-400{color:#81520a!important}
+.App .text-red-300,.App .text-red-400{color:#b0292e!important}
+.App [class*="bg-violet-950"],.App [class*="bg-violet-500/"],.App [class*="bg-violet-700/"]{background:#e5f0e9!important}
+.App [class*="border-violet-"]{border-color:#80a99b!important}
+.App .bg-violet-600{background:#075c50!important}
+.App [class*="bg-amber-950"]{background:#fff5e6!important}
+.App [class*="bg-emerald-950"]{background:#e8f5eb!important}
+.App .text-white:not(button):not(svg){color:#203e31!important}
+.App [class*="bg-red-"] .text-white,.App .bg-red-500.text-white,.App .bg-red-600.text-white{color:white!important}
+.App .hover\:text-white:hover{color:#075c50!important}
+.App .hover\:bg-slate-800:hover,.App .hover\:bg-slate-700:hover{background:#e3eee5!important}
+.App input,.App textarea,.App select{color:#23392f;color-scheme:light}
+.App a:focus-visible,.App button:focus-visible,.App input:focus-visible,.App select:focus-visible,.App textarea:focus-visible{outline:3px solid #347b61;outline-offset:2px}
+.App [aria-label="Mobile navigation"] a[aria-current="page"]{color:#075c50;font-weight:700}
+.App header a{color:#284d3e}
+.App #mobile-account-options a,.App #mobile-account-options button{color:#214236}
+.App [aria-label="Booking notifications"]{background:#fff!important;color:#243b31}
+.App header [data-testid="booking-notifications"] button{color:#075c50!important;background:#edf5ed!important}
+.App header [data-testid="booking-notifications"] .bg-red-600{background:#b52e36!important;color:white!important}
+.App header [data-testid="mobile-account-toggle"]{background:#fff!important;color:#075c50!important;border-color:#ccd9ce!important}
+.App .role-auth-shell{min-height:calc(100dvh - 140px);padding:24px 16px 95px;display:flex;align-items:center;justify-content:center}
+.App .role-auth-card{max-width:420px;width:100%;padding:28px 24px!important;border-radius:18px!important}
+.App .auth-mark{width:64px;height:64px;margin-bottom:17px}
+.App .auth-intro{color:#526b5e;margin:-12px 0 20px;font-size:.9rem}
+.App .auth-form label{font-weight:600}
+.App .auth-form input:not([type=checkbox]){min-height:48px;border-radius:9px}
+.App .auth-phone-tabs button{font-size:.82rem;padding:10px 12px!important}
+.App .ep-account-links{display:flex;flex-wrap:wrap;gap:10px}
+.App .ep-account-links a{border:1px solid #cbdbce;background:#f5f8f4;border-radius:10px;color:#075c50;padding:12px 14px;font-weight:600;font-size:.86rem}
+@media(max-width:767px){.App .glass-card{padding:16px!important}.App .role-auth-card{padding:24px 20px!important}.App header .hidden.md\:flex{display:none}.App h1{line-height:1.15}}
+/* Passive feedback must never consume pointer events for booking, account or navigation controls. */
+[data-sonner-toaster],[data-sonner-toast]{pointer-events:none!important}
+[data-sonner-toaster][data-y-position="top"]{top:76px!important}
+@media(max-width:1023px){[data-sonner-toaster][data-y-position="top"]{top:auto!important;bottom:112px!important}}
+@media(prefers-reduced-motion:reduce){.App button,.App a{transition:none!important;animation:none!important}}
+
+[role=dialog].bg-slate-900{background:#fff!important;color:#23392f!important;border-color:#d0ddd2!important}[role=dialog].bg-slate-900 .text-white,[role=dialog].bg-slate-900 .text-slate-200,[role=dialog].bg-slate-900 .text-slate-300{color:#23392f!important}[role=dialog].bg-slate-900 .bg-slate-950{background:#f4f7f3!important;border-color:#d0ddd2!important}[role=dialog].bg-slate-900 .text-slate-400{color:#526b5e!important}

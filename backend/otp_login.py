@@ -154,7 +154,7 @@ async def limit_daily(db,recipient,now):
     update=await db.otp_limits.update_one({"_id":key,"count":{"$lt":10}},{"$inc":{"count":1}})
     if not update.modified_count:raise HTTPException(429,"Daily OTP limit reached. Try again tomorrow.")
 
-async def begin(db,user,*,purpose="password",challenge_id=None):
+async def begin(db,user,*,purpose="password",challenge_id=None,send_guard=None):
     channel,recipient,masked=recipient_for(user)
     now=datetime.now(timezone.utc)
     user_id=str(user["_id"])
@@ -174,6 +174,8 @@ async def begin(db,user,*,purpose="password",challenge_id=None):
         await limit_daily(db,recipient,now)
         timeout=300
         updates={"delivered":True}
+        if send_guard is not None:
+            if not managed or not await send_guard():raise HTTPException(403,"Sign-in unavailable")
         if managed:
             provider_id,timeout=await mc_begin(recipient)
             updates.update({"provider_id":provider_id,"expires_at":datetime.now(timezone.utc)+timedelta(seconds=timeout)})
