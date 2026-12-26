@@ -27,7 +27,8 @@ export const ServicesPage = () => {
   const [categoryError, setCategoryError] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [categoryAttempt, setCategoryAttempt] = useState(0);
-  const { user } = useAuth();
+  const { user,loading:authLoading } = useAuth();
+  const userId=user?.id;
   const dispatch=useQaDispatch(user?.role==='customer'?user:null);
   const updateFilter = (key, value, replace = false) => {
     const next = new URLSearchParams(params);
@@ -37,19 +38,22 @@ export const ServicesPage = () => {
   const clearFilters = () => { setParams({}); setSort('default'); };
 
   const [paymentConfig,setPaymentConfig]=useState(disabledCashfree);
-  useEffect(()=>{let active=true;getCashfreeConfig().then(c=>{if(active)setPaymentConfig(c);});return()=>{active=false;};},[]);
+  useEffect(()=>{let active=true;setPaymentConfig(disabledCashfree);if(!authLoading)getCashfreeConfig().then(c=>{if(active)setPaymentConfig(c);});return()=>{active=false;};},[authLoading,userId]);
   useEffect(() => {
     const controller = new AbortController();
-    setCategoryError(false);
+    setCategories([]);setCategoryError(false);
+    if(authLoading)return()=>controller.abort();
     axios.get(`${API}/categories`, { signal: controller.signal }).then(response => {
       if (!controller.signal.aborted) setCategories(Array.isArray(response.data) ? response.data : []);
     }).catch(() => { if (!controller.signal.aborted) setCategoryError(true); });
     return () => controller.abort();
-  }, [categoryAttempt]);
+  }, [categoryAttempt,authLoading,userId]);
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
     setError('');
+    setServices([]);
+    if(authLoading)return()=>controller.abort();
     const delay = setTimeout(async () => {
       try {
         const filters = {};
@@ -64,7 +68,7 @@ export const ServicesPage = () => {
       }
     }, 180);
     return () => { clearTimeout(delay); controller.abort(); };
-  }, [selectedCategory, searchQuery, attempt]);
+  }, [selectedCategory, searchQuery, attempt,authLoading,userId]);
 
   const shown = [...services];
   const priceOrLast = service => typeof service.price === 'number' && Number.isFinite(service.price) && service.price >= 0 ? service.price : Infinity;

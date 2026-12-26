@@ -15,13 +15,20 @@ export const LoginPage = () => {
   const [phone,setPhone]=useState('');
   const [consent,setConsent]=useState(false);
   const busy=useRef(false), touched=useRef(false);
-  const { login, confirmOtp, phonePilotCapability, beginPhonePilot, confirmPhonePilot } = useAuth();
+  const { user:existingUser, loading:authLoading, qaLoginOnly, login, confirmOtp, phonePilotCapability, beginPhonePilot, confirmPhonePilot } = useAuth();
   useEffect(()=>{let active=true;
     Promise.resolve().then(()=>phonePilotCapability?.()).then(enabled=>{if(active&&enabled===true){setPhonePilot(true);if(!touched.current)setMethod('phone');}}).catch(()=>{});
     return()=>{active=false;};
   },[phonePilotCapability]);
   const switchMethod=(next)=>{if(busy.current)return;touched.current=true;setChallenge(null);setOtp('');setPassword('');setPhone('');setConsent(false);setMethod(next);};
   const navigate = useNavigate();
+  const existingRole=existingUser?.role;
+  useEffect(()=>{
+    if(authLoading===false&&existingRole&&['customer','provider','admin'].includes(existingRole)&&!busy.current){
+      if(new URLSearchParams(window.location.search).get('next')==='account-deletion')navigate('/account-deletion',{replace:true});
+      else navigate(`/${existingRole}/dashboard`,{replace:true});
+    }
+  },[authLoading,existingRole,navigate]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -103,7 +110,7 @@ export const LoginPage = () => {
             {loading ? 'Please wait...' : challenge ? 'Verify code' : method==='phone' ? 'Send test OTP' : 'Login'}
           </button>
         </form>
-        {method!=='phone'&&<p className="text-center text-slate-400 mt-6">
+        {qaLoginOnly?<p className="text-sm text-slate-400 text-center mt-6">Private QA: use your approved existing account.</p>:method!=='phone'&&<p className="text-center text-slate-400 mt-6">
           Don't have an account?{' '}
           <Link to="/register" data-testid="register-link" className="text-violet-400 hover:text-violet-300">Register</Link>
         </p>}

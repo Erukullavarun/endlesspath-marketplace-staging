@@ -3,13 +3,12 @@ import os, sys, asyncio, secrets
 from pathlib import Path
 from datetime import datetime, timezone
 ROOT=Path(__file__).resolve().parents[1]
-os.environ.update(MONGO_URL='mongodb://127.0.0.1:27017', DB_NAME='fictional_qa', JWT_SECRET_KEY=secrets.token_hex(32), OTP_MODE='off', STAGING_MODE='0', CASHFREE_MODE='sandbox', ENDLESS_PATH_DEPLOYMENT='preview', FRONTEND_BUILD_DIR=str(ROOT/'frontend/build'))
+os.environ.update(MONGO_URL='mongodb://127.0.0.1:27017', DB_NAME='fictional_qa', JWT_SECRET_KEY=secrets.token_hex(32), OTP_MODE='off', STAGING_MODE='1', STAGING_ACCESS_PASSWORD='Fictional-local-login-only-review-key-not-real', CASHFREE_MODE='sandbox', ENDLESS_PATH_DEPLOYMENT='preview', FRONTEND_BUILD_DIR=str(ROOT/'frontend/build'))
 # Explicit opt-in only for this loopback fixture server. Default off elsewhere.
 if "--gps" in sys.argv:os.environ["FOREGROUND_GPS_ENABLED"]="1"
 else:os.environ.pop("FOREGROUND_GPS_ENABLED",None)
 sys.path.insert(0,str(ROOT/'backend'))
 import server
-if "--gps" in sys.argv:os.environ["STAGING_MODE"]="1" # synthetic exercise of protected-preview capability flag only
 from mongomock_motor import AsyncMongoMockClient
 import uvicorn
 server.db=AsyncMongoMockClient().qa

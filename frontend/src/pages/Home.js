@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight, Search, MapPin, Wrench, Home, Printer, Truck, Utensils, Building, HardHat, BookOpen, Tractor, Recycle, Smartphone, AlertCircle, Grid3X3, CalendarDays, ClipboardList, Mail, Phone, Instagram } from 'lucide-react';
 import axios from 'axios';
-import { API } from '../context/AuthContext';
+import { API,useAuth } from '../context/AuthContext';
 import { catalogueUrl, SEARCH_LIMIT } from '../lib/catalogue';
 import './marketplace.css';
 
@@ -23,13 +23,16 @@ const steps = [
 
 export const HomePage = () => {
   const navigate = useNavigate();
+  const {user,loading:authLoading}=useAuth();
+  const userId=user?.id;
   const [categories, setCategories] = useState([]);
   const [search, setSearch] = useState('');
   const [state, setState] = useState('loading');
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
-    setState('loading');
+    setState('loading');setCategories([]);
+    if(authLoading)return()=>controller.abort();
     axios.get(`${API}/categories`, { signal: controller.signal }).then(response => {
       if (!controller.signal.aborted) {
         setCategories(Array.isArray(response.data) ? response.data : []);
@@ -37,7 +40,7 @@ export const HomePage = () => {
       }
     }).catch(() => { if (!controller.signal.aborted) setState('error'); });
     return () => controller.abort();
-  }, [attempt]);
+  }, [attempt,authLoading,userId]);
   return (
     <main className="market-page market-home">
       <div className="market-container">

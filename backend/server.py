@@ -36,7 +36,7 @@ ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / ".env")
 
 from auth import (
-    get_password_hash, verify_password, create_access_token, 
+    get_password_hash, verify_password, create_access_token, decode_token, 
     get_current_user as get_token_claims
 )
 
@@ -122,8 +122,16 @@ async def register(user_data: UserRegister):
     )
 
 @api_router.post("/auth/login")
-async def login(credentials: UserLogin):
-    user = await db.users.find_one({"email": str(credentials.email).strip().lower()})
+async def login(credentials: UserLogin, request: Request):
+    login_only=getattr(request.app.state,"staging_login_only",False)
+    email=str(credentials.email).strip().lower()
+    if login_only:
+        from staging_gate import consume_login_attempt
+        try:await consume_login_attempt(db,email,request.client.host if request.client else "unknown")
+        except HTTPException:raise
+        except Exception:raise HTTPException(503,"Sign-in unavailable")
+        if len(credentials.password.encode("utf-8"))>72:raise HTTPException(401,"Invalid credentials")
+    user = await db.users.find_one({"email": email})
     if not user or not verify_password(credentials.password, user["password"]):
         raise HTTPException(status_code=401, detail="Invalid credentials")
     
@@ -131,6 +139,7 @@ async def login(credentials: UserLogin):
         raise HTTPException(status_code=403, detail="Account is inactive")
     
     if otp_login.required_for(user):
+        if login_only:raise HTTPException(403,"SMS verification is not enabled for this QA login. Contact the test administrator.")
         return await otp_login.begin(db,user)
     return await login_session(user, otp_verified=False)
 
@@ -1051,6 +1060,8 @@ app.add_middleware(
 
 @app.on_event("startup")
 async def startup_event():
+    if getattr(app.state,"staging_login_only",False):
+        await db.staging_login_limits.create_index("expires_at",expireAfterSeconds=0)
     await booking_tracking.ensure_tracking_indexes(db)
     await booking_notifications.ensure_indexes(db)
     await db.users.create_index("email", unique=True)
@@ -1171,7 +1182,11 @@ async def healthz():
 
 if os.getenv("STAGING_MODE") == "1":
     from staging_gate import install_staging_gate
-    install_staging_gate(app)
+    async def authorize_staging_token(token):
+        return await get_current_user(decode_token(token))
+    # This private staging deployment uses direct existing-account login.
+    # All other environments retain their existing route access behavior.
+    install_staging_gate(app, login_only=True, authorize=authorize_staging_token)
 
 frontend_build = os.getenv("FRONTEND_BUILD_DIR")
 if frontend_build:

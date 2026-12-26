@@ -5,7 +5,7 @@ from datetime import datetime,timezone
 ROOT=Path(__file__).resolve().parents[1]
 for key in list(os.environ):
     if key.startswith(("CASHFREE_","RAZORPAY_","MESSAGECENTRAL_")):os.environ.pop(key,None)
-os.environ.update(MONGO_URL='mongodb://127.0.0.1:27017', DB_NAME='fictional_cashfree_qa', JWT_SECRET_KEY=secrets.token_hex(32), OTP_MODE='off', STAGING_MODE='0', CASHFREE_MODE='sandbox', ENDLESS_PATH_DEPLOYMENT='preview', FRONTEND_BUILD_DIR=str(ROOT/'frontend/build'))
+os.environ.update(MONGO_URL='mongodb://127.0.0.1:27017', DB_NAME='fictional_cashfree_qa', JWT_SECRET_KEY=secrets.token_hex(32), OTP_MODE='off', STAGING_MODE='1', STAGING_ACCESS_PASSWORD='Fictional-local-login-only-review-key-not-real', CASHFREE_MODE='sandbox', ENDLESS_PATH_DEPLOYMENT='preview', FRONTEND_BUILD_DIR=str(ROOT/'frontend/build'))
 sys.path.insert(0,str(ROOT/'backend'))
 import server
 from mongomock_motor import AsyncMongoMockClient

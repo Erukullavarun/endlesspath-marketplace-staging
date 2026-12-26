@@ -36,6 +36,9 @@ const ProtectedRoute = ({ children, allowedRoles }) => {
 };
 
 function AppContent() {
+  const { loading }=useAuth();
+  // Do not mount data-fetching screens before token restoration finishes.
+  if(loading)return <div className="min-h-screen flex items-center justify-center" role="status" aria-label="Signing in"><div className="animate-spin w-12 h-12 border-4 border-violet-500 border-t-transparent rounded-full"/></div>;
   return (
     <div className="App dark">
       <Navbar />

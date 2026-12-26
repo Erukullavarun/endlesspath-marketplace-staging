@@ -22,7 +22,7 @@ COLLECTIONS = (
     'reviews', 'subscriptions', 'payments', 'cashfree_orders', 'cashfree_live_orders',
     'account_deletion_requests',
 )
-EPHEMERAL = ('otp_challenges', 'otp_limits', 'account_deletion_reauth_limits', 'booking_tracking_points', 'booking_job_pins', 'notification_reads')
+EPHEMERAL = ('otp_challenges', 'otp_limits', 'account_deletion_reauth_limits', 'booking_tracking_points', 'booking_job_pins', 'notification_reads', 'staging_login_limits')
 LOCATION_PRIVATE = {'provider_location','customer_job_pin','provider_live_location','provider_live_session','tracking_last_sample_at','tracking_last_started_at','location_consent_epoch'}
 PAYMENT_SESSION_PRIVATE = {'session', 'payment_session_id'}
 RELEASE_CONTROLS = ('payment_release_metadata',)
@@ -99,6 +99,7 @@ def build_fixture(client):
     db.otp_challenges.insert_one({'_id': ObjectId(), 'challenge_id': 'FICTIONAL-NOT-A-CREDENTIAL',
                                   'expires_at': stamp})
     db.otp_limits.insert_one({'_id': ObjectId(), 'expires_at': stamp})
+    db.staging_login_limits.insert_one({'_id':'fictional-login-limit','count':2,'expires_at':stamp})
     db.booking_tracking_points.insert_one({'_id':'fictional-session','booking_id':str(booking),'latitude':0.123456,'longitude':0.654321,'expires_at':stamp})
     db.booking_job_pins.insert_one({'_id':booking,'booking_id':str(booking),'latitude':0.654321,'longitude':0.123456,'expires_at':stamp})
     db.notification_reads.insert_one({'_id':'fictional-read-ack','user_id':str(customer),'role':'customer','event_id':'fictional-event','read_at':stamp.isoformat()})

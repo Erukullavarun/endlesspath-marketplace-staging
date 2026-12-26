@@ -21,7 +21,7 @@ with sync_playwright() as pw:
         page.evaluate('localStorage.removeItem("token")')
         go('/login');tid('login-email-input').fill(role+'@example.com');tid('login-password-input').fill('Fictional-Loopback-Only!');tid('login-submit-btn').click();page.wait_for_url('**/'+role+'/dashboard')
     def fit():assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth+1')
-    go('/');assert page.evaluate('navigator.geolocation.__fixture===true');login('customer');go('/services?q=pipe')
+    go('/');assert page.url.endswith('/login');assert page.evaluate('navigator.geolocation.__fixture===true');expect(tid('login-submit-btn')).to_be_visible();expect(tid('register-link')).to_have_count(0);assert page.request.get(origin+'/api/services').status==401;mark('Direct login without review code, registration hidden and unauthenticated catalog blocked');login('customer');go('/services?q=pipe')
     card=page.locator('[data-testid^=service-card-]').filter(has_text='Fictional provider').first;expect(card).to_be_visible();card.locator('[data-testid^=book-service-btn-]').click()
     dialog=page.get_by_role('dialog');expect(dialog).to_be_visible()
     expect(tid('booking-method-enquiry')).to_be_checked();expect(tid('digital-unavailable')).to_be_visible();expect(tid('cashfree-booking-btn')).to_have_count(0)

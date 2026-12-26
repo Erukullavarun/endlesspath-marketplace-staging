@@ -21,6 +21,7 @@ export const apiErrorMessage = (error, fallback) => {
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [qaLoginOnly,setQaLoginOnly]=useState(false);
   const sessionToken = useRef(null);
   const logout = useCallback(() => {
     // Foreground GPS controller stops synchronously before credentials are cleared.
@@ -73,6 +74,7 @@ export const AuthProvider = ({ children }) => {
   };
   const phonePilotCapability = useCallback(async () => {
     const {data} = await axios.get(`${API}/auth/phone-pilot/capability`);
+    if(data?.login_only===true)setQaLoginOnly(true);
     return data?.enabled === true;
   },[]);
   const beginPhonePilot = async (phone, consent) => {
@@ -87,6 +89,6 @@ export const AuthProvider = ({ children }) => {
     return acceptSession(data);
   };
   const register = async (userData) => (await axios.post(`${API}/auth/register`, userData)).data;
-  return <AuthContext.Provider value={{user, loading, login, confirmOtp, phonePilotCapability, beginPhonePilot, confirmPhonePilot, register, logout, refetchUser: fetchUser}}>{children}</AuthContext.Provider>;
+  return <AuthContext.Provider value={{user, loading, qaLoginOnly, login, confirmOtp, phonePilotCapability, beginPhonePilot, confirmPhonePilot, register, logout, refetchUser: fetchUser}}>{children}</AuthContext.Provider>;
 };
 export { API };
