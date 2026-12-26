@@ -3,6 +3,7 @@ import axios from 'axios';
 import {Bell} from 'lucide-react';
 import {toast} from 'sonner';
 import {API} from '../context/AuthContext';
+import ReminderPreferences from './ReminderPreferences';
 
 // Mounted with identity key by Layout; data exists only while signed in.
 // No Web Push, background requests, service worker, personal information or
@@ -14,6 +15,9 @@ export default function BookingNotifications({role}) {
   const [error,setError]=useState('');
   const [loading,setLoading]=useState(true);
   const [marking,setMarking]=useState(null);
+  const [remindersOpen,setRemindersOpen]=useState(false);
+  const [remindersAvailable,setRemindersAvailable]=useState(false);
+  const muteReminders=useRef(false);
   const active=useRef(false);
   const current=useRef(null);
   const markingRef=useRef(false);
@@ -29,17 +33,22 @@ export default function BookingNotifications({role}) {
       // Baseline existing inbox on sign-in. Later newly observed unread IDs
       // get one foreground alert; refresh/retries do not repeat alerts.
       const old=snapshot.current;
+      const allowed=data.capabilities?.reminders_available===true;
+      setRemindersAvailable(allowed);
+      if(!allowed)setRemindersOpen(false);
+      const hideOptional=muteReminders.current||!allowed;
+      const visibleItems=hideOptional?data.items.filter(row=>row.kind!=='service_reminder'):data.items;
       if(old) {
-        const fresh=data.items.filter(row=>!row.read&&!old.has(row.id));
+        const fresh=visibleItems.filter(row=>!row.read&&!old.has(row.id));
         if(fresh.length)toast.info(fresh.length===1?fresh[0].message:`${fresh.length} new booking notifications`);
       }
       // Retain already observed IDs even if a previous assignment drops out.
-      const seen=new Set([...(old||[]),...data.items.map(row=>row.id)]);
+      const seen=new Set([...(old||[]),...visibleItems.map(row=>row.id)]);
       snapshot.current=new Set([...seen].slice(-2000));
-      setRows(data.items);setUnread(data.unread_count);setError('');
+      setRows(visibleItems);setUnread(hideOptional?visibleItems.filter(row=>!row.read).length:data.unread_count);setError('');
     } catch(e) {
       if(active.current&&!controller.signal.aborted) {
-        setRows([]);setUnread(0);setError('Notifications unavailable. Please retry.');
+        setRows([]);setUnread(0);setRemindersAvailable(false);setRemindersOpen(false);setError('Notifications unavailable. Please retry.');
       }
     } finally {
       if(current.current===controller)current.current=null;
@@ -66,7 +75,7 @@ export default function BookingNotifications({role}) {
     };
     const logout=()=>{
       deactivate();snapshot.current=null;
-      setRows([]);setUnread(0);setOpen(false);setError('');
+      muteReminders.current=false;setRows([]);setUnread(0);setOpen(false);setRemindersOpen(false);setRemindersAvailable(false);setError('');
     };
     document.addEventListener('visibilitychange',visibility);
     window.addEventListener('endlesspath:logout',logout);
@@ -78,6 +87,22 @@ export default function BookingNotifications({role}) {
       window.removeEventListener('endlesspath:booking-confirmed',bookingConfirmed);
     };
   },[reload]);
+  function reminderMutationStart(){
+    if(!active.current)return;
+    muteReminders.current=true;
+    current.current?.abort();current.current=null;
+    const remaining=rows.filter(row=>row.kind!=='service_reminder');
+    setRows(remaining);setUnread(remaining.filter(row=>!row.read).length);
+  }
+  function reminderMutationSettled(ok){
+    if(!active.current)return;
+    // A failed opt-out shows an error and hides optional reminders locally
+    // until the request can be retried. Never claim server consent changed.
+    if(!ok)return;
+    muteReminders.current=false;
+    current.current?.abort();current.current=null;
+    reload();
+  }
   async function markRead(id){
     if(markingRef.current||!active.current)return;
     markingRef.current=true;setMarking(id);
@@ -108,6 +133,8 @@ export default function BookingNotifications({role}) {
         <p className="text-xs text-slate-400">{new Date(row.at).toLocaleString()}</p>
         {!row.read&&<button disabled={marking!==null} type="button" onClick={()=>markRead(row.id)} className="mt-2 text-xs underline">{marking===row.id?'Saving…':'Mark read'}</button>}
       </li>)}</ul>}
+      {role==='customer'&&remindersAvailable&&<><button type="button" aria-expanded={remindersOpen} data-testid="open-reminder-preferences" className="block mt-3 text-sm underline" onClick={()=>setRemindersOpen(v=>!v)}>Repeat-service reminders</button>
+      {remindersOpen&&<ReminderPreferences onMutationStart={reminderMutationStart} onMutationSettled={reminderMutationSettled}/>}</>}
       <a className="text-sm underline block mt-3" href={role==='admin'?'/admin/bookings':role==='provider'?'/provider/bookings':'/customer/bookings'}>Open bookings</a>
     </section>}
   </div>

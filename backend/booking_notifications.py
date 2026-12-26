@@ -3,6 +3,7 @@ Ack writes only; no notification producer/outbox/push. No historical event for
 a provider who no longer owns the booking. Reads are snapshots, not real-time push.
 """
 import hashlib
+import logging
 from datetime import datetime, timedelta, timezone
 from fastapi import Depends, HTTPException, Response
 from pymongo.errors import DuplicateKeyError
@@ -10,6 +11,7 @@ import provider_access
 import account_deletion
 import cash_booking
 import membership
+import service_reminders
 
 WINDOW_DAYS=30
 MAX_BOOKINGS=200
@@ -195,8 +197,21 @@ async def inbox(db,user):
             message="Your partner account was approved" if role=="provider" else {"approved":"Partner account approved","pending":"Partner account moved to pending review","blocked":"Partner account blocked","rejected":"Partner account rejected"}[status]
             row=event(user,profile,"provider_approval",message,profile["status_transition_at"],status+":"+stamp.isoformat(),cutoff)
             if row:unique[row["id"]]=row
+    reminders_available=False
     if role=="customer":
         for source,kind,message,at in await membership.notices(db,uid,cutoff):
+            row=event(user,source,kind,message,at,kind+":"+at,cutoff)
+            if row:unique[row["id"]]=row
+        try:
+            reminders_available=service_reminders.feature_enabled() and not await account_deletion.pending(db,uid)
+            reminders=await service_reminders.reminder_rows(db,user) if reminders_available else []
+        except Exception:
+            # Optional reminders must fail closed without starving transactional
+            # booking notifications. Never log a booking/customer identifier.
+            logging.getLogger(__name__).warning("Repeat-service reminders unavailable")
+            reminders_available=False
+            reminders=[]
+        for source,kind,message,at in reminders:
             row=event(user,source,kind,message,at,kind+":"+at,cutoff)
             if row:unique[row["id"]]=row
     items=sorted(unique.values(),key=lambda r:(r["at"],r["id"]),reverse=True)[:MAX_EVENTS]
@@ -205,7 +220,7 @@ async def inbox(db,user):
     for row in items:row["read"]=digest(uid,role,row["id"]) in acknowledged
     if role=="provider" and (not await provider_access.active_approved(db,uid) or await account_deletion.pending(db,uid)):
         raise HTTPException(403,"Notification inbox unavailable")
-    return {"items":items,"unread_count":sum(not r["read"] for r in items),"window_days":WINDOW_DAYS,"limit":MAX_EVENTS}
+    return {"items":items,"unread_count":sum(not r["read"] for r in items),"window_days":WINDOW_DAYS,"limit":MAX_EVENTS,"capabilities":{"reminders_available":reminders_available}}
 
 async def acknowledge(db,user,event_id):
     if not isinstance(event_id,str) or len(event_id)!=64 or any(c not in "0123456789abcdef" for c in event_id):
@@ -235,6 +250,7 @@ async def ensure_indexes(db):
     await db.notification_reads.create_index("expires_at",expireAfterSeconds=0)
 
 def install(router,db_getter,auth):
+    service_reminders.install(router,db_getter,auth)
     @router.get("/notifications")
     async def list_notifications(response:Response,user:dict=Depends(auth)):
         response.headers["Cache-Control"]="no-store"

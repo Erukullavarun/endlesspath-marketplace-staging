@@ -10,6 +10,8 @@ def test_inventory_pending_request_only_private_counts(qa):
     # Existing fixture review lacks customer_id in actual server; infer authorship from booking.
     run(qa.db.reviews.insert_one({'booking_id':str(qa.booking),'customer_name':'PRIVATE-FICTIONAL-NAME','provider_id':pid,'rating':5}))
     run(qa.db.notification_reads.insert_one({'_id':'read-demo','user_id':cid,'role':'customer','event_id':'PRIVATE-FICTIONAL-EVENT','read_at':'2026-01-01'}))
+    run(qa.db.service_reminder_preferences.insert_one({'_id':'PRIVATE-REMINDER-PREFERENCE','user_id':cid,'category':'car_wash','enabled':True,'consented_at':'PRIVATE-CONSENT-TIME'}))
+    run(qa.db.service_reminder_preferences.insert_one({'_id':'OTHER-REMINDER-PREFERENCE','user_id':pid,'category':'home_cleaning','enabled':True}))
     run(qa.db.booking_tracking_points.insert_one({'_id':'point-demo','booking_id':str(qa.booking),'latitude':1.23,'longitude':4.56}))
     run(qa.db.cashfree_orders.insert_one({'_id':'checkout-demo','user_id':cid,'session':'PRIVATE-FICTIONAL-SESSION','status':'created'}))
     path=f'/api/admin/account-deletion/requests/{cid}/inventory'
@@ -25,11 +27,12 @@ def test_inventory_pending_request_only_private_counts(qa):
     data=result.json();counts=data['counts']
     assert counts['account']==1 and counts['booking_records']==1 and counts['reviews']==1
     assert counts['notification_acknowledgements']==1 and counts['temporary_tracking_points']==1
+    assert counts['repeat_service_reminder_preferences']==1
     assert counts['sandbox_checkout_records']==1 and counts['deletion_requests']==1
     assert data['review_required'] and not data['deletion_completed'] and not data['finalisation_available']
     assert not data['includes_external_processor_records'] and data['unattributed_rate_limits']
     assert 'unresolved_checkout' in data['known_blockers']
-    for secret in ['PRIVATE-FICTIONAL-NAME','PRIVATE-FICTIONAL-EVENT','PRIVATE-FICTIONAL-SESSION','latitude','longitude']:
+    for secret in ['PRIVATE-FICTIONAL-NAME','PRIVATE-FICTIONAL-EVENT','PRIVATE-FICTIONAL-SESSION','PRIVATE-REMINDER-PREFERENCE','PRIVATE-CONSENT-TIME','OTHER-REMINDER-PREFERENCE','latitude','longitude']:
         assert secret not in result.text
     run(qa.db.account_deletion_requests.update_one({'_id':cid},{'$set':{'status':'withdrawn'}}))
     assert qa.c.get(path,headers=ah).status_code==404

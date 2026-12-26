@@ -1,4 +1,5 @@
 import {CouponAdmin} from '../components/CouponAdmin';
+import {AdminAddService} from '../components/AdminAddService';
 import {CashBookingRecord} from '../components/CashBookingRecord';
 import {CommissionBreakdown,CommissionSummary} from '../components/CommissionProjection';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
@@ -89,6 +90,7 @@ export const AdminDashboard = () => {
         <div className="glass-card p-8">
           <h2 className="text-2xl font-heading font-bold mb-6">Quick Actions</h2>
           <div className="grid md:grid-cols-3 gap-4">
+            <Button onClick={()=>document.getElementById('admin-add-service')?.scrollIntoView({block:'start'})} data-testid="manage-add-service-btn" className="btn-primary">Add Service</Button>
             <Button
               onClick={() => window.location.href = '/admin/providers'}
               data-testid="manage-providers-btn"
@@ -119,6 +121,7 @@ export const AdminDashboard = () => {
             </Button>
           </div>
         </div>
+        <AdminAddService/>
         <CouponAdmin/>
         <WorkspaceCredit/>
       </div>

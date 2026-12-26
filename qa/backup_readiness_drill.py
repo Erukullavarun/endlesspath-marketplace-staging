@@ -21,15 +21,21 @@ COLLECTIONS = (
     'users', 'provider_profiles', 'categories', 'services', 'bookings',
     'reviews', 'subscriptions', 'payments', 'cashfree_orders', 'cashfree_live_orders',
     'account_deletion_requests', 'loyalty_reward_ledgers',
+    'coupon_quotes', 'coupon_redemptions',
 )
-EPHEMERAL = ('otp_challenges', 'otp_limits', 'account_deletion_reauth_limits', 'booking_tracking_points', 'booking_job_pins', 'notification_reads', 'staging_login_limits')
+EPHEMERAL = ('otp_challenges', 'otp_limits', 'account_deletion_reauth_limits', 'booking_tracking_points', 'booking_job_pins', 'notification_reads', 'staging_login_limits', 'service_reminder_preferences')
 LOCATION_PRIVATE = {'provider_location','customer_job_pin','provider_live_location','provider_live_session','tracking_last_sample_at','tracking_last_started_at','location_consent_epoch'}
 PAYMENT_SESSION_PRIVATE = {'session', 'payment_session_id'}
+# Recovery rehearsal clones are not authentication systems. Never carry credentials
+# or proof of verification into an offline test copy.
+AUTH_PRIVATE = {'password', 'password_hash', 'access_token', 'refresh_token', 'session',
+                'phone_verified', 'phone_verified_at', 'otp_verified', 'otp_verified_at'}
+COUPONS_FORCED_INACTIVE = True
 RELEASE_CONTROLS = ('payment_release_metadata',)
 EXCLUDED = EPHEMERAL + RELEASE_CONTROLS
 SOURCE = 'endless_path_fictional_backup_source'
 TARGET = 'endless_path_fictional_backup_restore'
-FORMAT = 'endless-path-fictional-combined-drill-v5-loyalty-no-location-or-payment-session'
+FORMAT = 'endless-path-fictional-combined-drill-v7-coupon-inactive-no-reminder-consent-auth-location-or-payment-session'
 MAX_ARCHIVE_ENTRY = 4 * 1024 * 1024
 
 
@@ -66,6 +72,17 @@ def build_fixture(client):
         {'_id': admin, 'email': 'demo-admin@example.test', 'full_name': 'Fictional Admin',
          'role': 'admin', 'is_active': True, 'created_at': stamp},
     ])
+    # A generated marker, not an actual hash, token or verification session.
+    db.users.update_one({'_id':customer},{'$set':{'password':'FICTIONAL-NOT-A-PASSWORD',
+        'refresh_token':'FICTIONAL-NOT-A-TOKEN','phone_verified_at':stamp}})
+    db.coupon_quotes.insert_one({'_id':'QA-FIXTURE','code':'QA-FIXTURE',
+        'discount_kind':'fixed_paise','discount_value':100,'max_uses':5,'audience':'paid',
+        'expires_at':stamp.isoformat(),'active':True,'created_at':stamp.isoformat(),'created_by':str(admin),
+        'activated_at':stamp.isoformat(),'activated_by':str(admin)})
+    # There is no redemption endpoint. Preserve synthetic historical evidence only.
+    db.coupon_redemptions.insert_one({'_id':ObjectId(),'coupon_code':'QA-FIXTURE',
+        'customer_id':str(customer),'booking_id':str(booking),'status':'redeemed',
+        'created_at':stamp.isoformat(),'amount_paise':100})
     db.provider_profiles.insert_one({'_id': profile, 'user_id': str(provider), 'status': 'approved'})
     db.categories.insert_one({'_id': category, 'name': 'Fictional Home Service'})
     db.services.insert_one({'_id': service, 'provider_id': str(provider), 'category_id': str(category),
@@ -103,6 +120,7 @@ def build_fixture(client):
     db.booking_tracking_points.insert_one({'_id':'fictional-session','booking_id':str(booking),'latitude':0.123456,'longitude':0.654321,'expires_at':stamp})
     db.booking_job_pins.insert_one({'_id':booking,'booking_id':str(booking),'latitude':0.654321,'longitude':0.123456,'expires_at':stamp})
     db.notification_reads.insert_one({'_id':'fictional-read-ack','user_id':str(customer),'role':'customer','event_id':'fictional-event','read_at':stamp.isoformat()})
+    db.service_reminder_preferences.insert_one({'_id':'fictional-reminder-opt-in','user_id':str(customer),'category':'car_wash','enabled':True,'consented_at':stamp.isoformat()})
     db.bookings.update_one({'_id':booking},{'$set':{'provider_location':{'latitude':0.123,'longitude':0.654},'location_consent_epoch':2,'provider_live_session':{'id':'fictional-session'}}})
     return db
 
@@ -112,7 +130,12 @@ def public_restore_snapshot(value, collection=None):
     # nested copies in durable checkout records. Payment sessions are
     # provider-scoped credentials, not financial history. No real account data.
     private=LOCATION_PRIVATE | (PAYMENT_SESSION_PRIVATE if collection in ('cashfree_orders','cashfree_live_orders') else set())
-    if isinstance(value,dict):return {k:public_restore_snapshot(v,collection) for k,v in value.items() if k not in private}
+    if collection == 'users': private = private | AUTH_PRIVATE
+    if isinstance(value,dict):
+        clean={k:public_restore_snapshot(v,collection) for k,v in value.items() if k not in private}
+        # Preserve definition/history, but never re-enable a promotion in a clone.
+        if collection == 'coupon_quotes' and 'active' in clean:clean['active']=False
+        return clean
     if isinstance(value,list):return [public_restore_snapshot(v,collection) for v in value]
     return value
 
@@ -125,6 +148,10 @@ def index_specs(collection):
     for name, spec in sorted(collection.index_information().items()):
         if name == '_id_':
             continue
+        # Never silently turn a partial or collation-aware index into an entirely
+        # different constraint. This fixture intentionally does not model them.
+        if set(spec)-{'key','v','unique','sparse','expireAfterSeconds'}:
+            raise ValueError('Unsupported source index options; production index verification required')
         options = {k: spec[k] for k in ('unique', 'sparse', 'expireAfterSeconds') if k in spec}
         result.append({'name': name, 'keys': [list(t) for t in spec['key']], 'options': options})
     return result
@@ -135,7 +162,8 @@ def snapshot(db, destination):
         raise ValueError('Only the generated in-memory fixture database is supported')
     unknown=set(db.list_collection_names())-set(COLLECTIONS)-set(EXCLUDED)
     if unknown:raise ValueError('Unclassified source collection; update recovery policy before backup')
-    manifest = {'format': FORMAT, 'fictional': True, 'excluded_location_fields': sorted(LOCATION_PRIVATE), 'excluded_payment_session_fields': sorted(PAYMENT_SESSION_PRIVATE), 'excluded_ephemeral': list(EPHEMERAL), 'excluded_release_controls': list(RELEASE_CONTROLS), 'collections': {}}
+    index_manifest = {name:index_specs(db[name]) for name in COLLECTIONS}
+    manifest = {'format': FORMAT, 'fictional': True, 'excluded_location_fields': sorted(LOCATION_PRIVATE), 'excluded_payment_session_fields': sorted(PAYMENT_SESSION_PRIVATE), 'excluded_auth_fields': sorted(AUTH_PRIVATE), 'coupon_quotes_forced_inactive': COUPONS_FORCED_INACTIVE, 'excluded_ephemeral': list(EPHEMERAL), 'excluded_release_controls': list(RELEASE_CONTROLS), 'collections': {}}
     with ZipFile(destination, 'x', compression=ZIP_DEFLATED) as out:
         for name in COLLECTIONS:
             docs = docs_for(db, name)
@@ -143,7 +171,7 @@ def snapshot(db, destination):
             if len(payload) > MAX_ARCHIVE_ENTRY:
                 raise ValueError('Fixture file too large')
             manifest['collections'][name] = {'entry': name + '.json', 'count': len(docs),
-                                              'sha256': digest(payload), 'indexes': index_specs(db[name])}
+                                              'sha256': digest(payload), 'indexes': index_manifest[name]}
             out.writestr(name + '.json', payload)
         out.writestr('manifest.json', canonical(manifest))
     return manifest
@@ -160,7 +188,7 @@ def load_validated(archive):
         manifest = json_util.loads(stream.read('manifest.json'))
         if manifest.get('format') != FORMAT or manifest.get('fictional') is not True:
             raise ValueError('Not an Endless Path fictional drill archive')
-        if manifest.get('excluded_location_fields') != sorted(LOCATION_PRIVATE) or manifest.get('excluded_payment_session_fields') != sorted(PAYMENT_SESSION_PRIVATE) or manifest.get('excluded_ephemeral') != list(EPHEMERAL) or manifest.get('excluded_release_controls') != list(RELEASE_CONTROLS) or set(manifest.get('collections', {})) != set(COLLECTIONS):
+        if manifest.get('excluded_location_fields') != sorted(LOCATION_PRIVATE) or manifest.get('excluded_payment_session_fields') != sorted(PAYMENT_SESSION_PRIVATE) or manifest.get('excluded_auth_fields') != sorted(AUTH_PRIVATE) or manifest.get('coupon_quotes_forced_inactive') is not True or manifest.get('excluded_ephemeral') != list(EPHEMERAL) or manifest.get('excluded_release_controls') != list(RELEASE_CONTROLS) or set(manifest.get('collections', {})) != set(COLLECTIONS):
             raise ValueError('Unexpected collection or ephemeral-state contract')
         records = {}
         for name in COLLECTIONS:
@@ -176,7 +204,7 @@ def load_validated(archive):
             if len({canonical(doc['_id']) for doc in docs}) != len(docs):
                 raise ValueError('Duplicate document identity: ' + name)
             if canonical(public_restore_snapshot(docs,name)) != canonical(docs):
-                raise ValueError("Private location or payment-session data is excluded from this restore")
+                raise ValueError("Private credentials, location, payment-session data or active coupon are excluded from this restore")
             validate_indexes(meta.get('indexes'))
             records[name] = docs
     validate_references(records)
@@ -220,7 +248,19 @@ def validate_references(records):
                 for key,valid in (('customer_id',users),('provider_id',users),('service_id',services)):
                     require(row['booking'],key,valid,optional=True)
     for row in records['account_deletion_requests']:require(row,'_id',users)
+    coupons={str(x['_id']) for x in records['coupon_quotes']}
+    for row in records['coupon_quotes']:
+        if row.get('code') != row['_id'] or row.get('active') is not False:
+            raise ValueError('Coupon definition must be inactive and identity must match')
+        require(row,'created_by',users)
+        for key in ('activated_by','deactivated_by'):require(row,key,users,optional=True)
+    for row in records['coupon_redemptions']:
+        require(row,'coupon_code',coupons);require(row,'customer_id',users)
+        require(row,'booking_id',bookings,optional=True)
     bookings_by_id={str(b["_id"]):b for b in records['bookings']}
+    for row in records['coupon_redemptions']:
+        if row.get('booking_id') is not None and str(bookings_by_id[str(row['booking_id'])]['customer_id']) != str(row['customer_id']):
+            raise ValueError('Coupon redemption booking/customer mismatch')
     for ledger in records['loyalty_reward_ledgers']:
         require(ledger,'_id',users)
         used=set()
@@ -308,7 +348,7 @@ def run(outdir):
               'collection_counts': {name: manifest['collections'][name]['count'] for name in COLLECTIONS},
               'total_documents': sum(meta['count'] for meta in manifest['collections'].values()),
               'index_definitions': sum(len(meta['indexes']) for meta in manifest['collections'].values()),
-              'excluded_ephemeral': list(EPHEMERAL), 'excluded_release_controls': list(RELEASE_CONTROLS), 'excluded_payment_session_fields': sorted(PAYMENT_SESSION_PRIVATE), 'archive_sha256': digest(archive.read_bytes()),
+              'excluded_ephemeral': list(EPHEMERAL), 'excluded_release_controls': list(RELEASE_CONTROLS), 'excluded_payment_session_fields': sorted(PAYMENT_SESSION_PRIVATE), 'excluded_auth_fields': sorted(AUTH_PRIVATE), 'coupon_quotes_forced_inactive': COUPONS_FORCED_INACTIVE, 'archive_sha256': digest(archive.read_bytes()),
               'status': 'PASS', 'actual_atlas_backup_and_restore': 'NOT RUN / authorization required'}
     (outdir / 'report.json').write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')
     print(json.dumps(result, indent=2))

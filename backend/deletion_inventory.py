@@ -11,7 +11,7 @@ KNOWN_COLLECTIONS={
     "subscriptions","payments","cashfree_orders","cashfree_live_orders",
     "account_deletion_requests","account_deletion_reauth_limits","otp_challenges",
     "otp_limits","booking_tracking_points","booking_job_pins","notification_reads",
-    "payment_release_metadata","loyalty_reward_ledgers"
+    "payment_release_metadata","loyalty_reward_ledgers","coupon_quotes","coupon_redemptions","staging_login_limits","service_reminder_preferences"
 }
 
 def equivalents(ident):
@@ -50,10 +50,13 @@ async def inventory(db, account_id, role):
         "sandbox_checkout_records":("cashfree_orders",checkout_scope),
         "production_checkout_records":("cashfree_live_orders",checkout_scope),
         "deletion_requests":("account_deletion_requests",scope("_id")),
+        "coupon_definition_actor_records":("coupon_quotes",{"$or":[scope(field) for field in ("created_by","activated_by","deactivated_by")]}),
+        "coupon_redemption_records":("coupon_redemptions",{"$or":[scope("customer_id"),{"booking_id":{"$in":related_refs}}]}),
         "loyalty_reward_ledger":("loyalty_reward_ledgers",scope("_id")),
         "deletion_reauth_limits":("account_deletion_reauth_limits",{"_id":{"$regex":"^"+re.escape(account_id)+":"}}),
         "otp_challenges":("otp_challenges",scope("_id")),
         "notification_acknowledgements":("notification_reads",scope("user_id")),
+        "repeat_service_reminder_preferences":("service_reminder_preferences",scope("user_id")),
         "temporary_tracking_points":("booking_tracking_points",temporary_scope),
         "temporary_job_pins":("booking_job_pins",temporary_scope),
     }

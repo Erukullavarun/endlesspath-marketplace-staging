@@ -1052,6 +1052,8 @@ account_deletion.install(api_router, lambda: db, get_current_user, verify_passwo
 api_router.include_router(booking_tracking.create_router(lambda: db, get_current_user, document_id))
 import booking_notifications
 booking_notifications.install(api_router, lambda: db, get_current_user)
+import admin_services
+admin_services.install(api_router,lambda:db,get_current_user)
 import membership
 membership.install(api_router, lambda: db, get_current_user)
 import loyalty_rewards
@@ -1078,6 +1080,7 @@ async def startup_event():
     await booking_tracking.ensure_tracking_indexes(db)
     await booking_notifications.ensure_indexes(db)
     await membership.ensure_indexes(db)
+    await admin_services.ensure_indexes(db)
     await db.users.create_index("email", unique=True)
     import phone_pilot_provision
     await phone_pilot_provision.run_on_startup(db, getattr(app.state,"staging_login_only",False))
