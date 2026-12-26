@@ -47,7 +47,7 @@ test('server refresh revokes permission and removes finish review before any req
  let current={...row,status:'in_progress'};axios.get.mockImplementation(()=>Promise.resolve({data:[current]}));await render(<ProviderBookings/>);await click(id('advance-fictional-job'));expect(id('finish-confirm-fictional-job')).not.toBeNull();current={...current,provider_work_allowed:false,provider_access_restricted:true};await click(id('provider-booking-refresh'));noPrivate();noWork();
 });
 test('stale feed failure closes work and private controls',async()=>{
- axios.get.mockResolvedValueOnce({data:[row]}).mockRejectedValueOnce(new Error('offline'));await render(<ProviderBookings/>);expect(button('Share my current location')).not.toBeUndefined();await click(id('provider-booking-refresh'));noPrivate();noWork();
+ let feedReads=0;axios.get.mockImplementation(url=>url.endsWith('/dispatch/capability')?Promise.resolve({data:{enabled:false}}):++feedReads===1?Promise.resolve({data:[row]}):Promise.reject(new Error('offline')));await render(<ProviderBookings/>);expect(button('Share my current location')).not.toBeUndefined();await click(id('provider-booking-refresh'));noPrivate();noWork();
 });
 test('late approximate GPS callback after restriction cannot upload',async()=>{
  await render(<ProviderLocation booking={row} refresh={jest.fn()}/>);await click(button('Share my current location'));expect(geo.getCurrentPosition).toHaveBeenCalledTimes(1);

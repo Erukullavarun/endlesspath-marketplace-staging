@@ -4,7 +4,7 @@ import axios from 'axios';
 import { Search, Star, Clock, MapPin, UserRound, ArrowLeft, X, SearchX } from 'lucide-react';
 import { toast } from 'sonner';
 import { API, apiErrorMessage } from '../context/AuthContext';
-import {newCashfreeCheckout,getCashfreeConfig,disabledCashfree} from '../lib/cashfree';
+import {newCashfreeCheckout,getCashfreeConfig,getCashfreeEligibility,disabledCashfree} from '../lib/cashfree';
 import {bookingRequest,cashPricePaise,validCashCreated} from '../lib/cashRecords';
 import { useAuth } from '../context/AuthContext';
 import { Button } from '../components/ui/button';
@@ -12,6 +12,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import { Input } from '../components/ui/input';
 import { Textarea } from '../components/ui/textarea';
 import { SEARCH_LIMIT, formatServicePrice, hasServiceRating } from '../lib/catalogue';
+import { useQaDispatch, dispatchIntent, unpaidRequestPayload, dispatchResultConfirmed } from '../lib/matchedDispatch';
 import './marketplace.css';
 
 export const ServicesPage = () => {
@@ -27,6 +28,7 @@ export const ServicesPage = () => {
   const [attempt, setAttempt] = useState(0);
   const [categoryAttempt, setCategoryAttempt] = useState(0);
   const { user } = useAuth();
+  const dispatch=useQaDispatch(user?.role==='customer'?user:null);
   const updateFilter = (key, value, replace = false) => {
     const next = new URLSearchParams(params);
     if (value) next.set(key, value); else next.delete(key);
@@ -85,32 +87,38 @@ export const ServicesPage = () => {
     {categoryError && <div className="market-inline-alert" role="alert">Categories are temporarily unavailable. <button type="button" onClick={() => setCategoryAttempt(n=>n+1)}>Retry categories</button></div>}
     <section className="market-results" aria-busy={loading}>
       <div className="market-results-heading"><h2>{activeCategory || 'Service listings'}</h2>{!loading && !error && <p role="status">{shown.length} {shown.length === 1 ? 'result' : 'results'} shown</p>}</div>
-      {loading ? <div role="status" className="market-status">Loading services…</div> : error ? <div role="alert" className="market-status"><p>{error}</p><button type="button" className="market-button market-button-outline" onClick={() => setAttempt(n=>n+1)}>Try again</button></div> : shown.length === 0 ? <div className="market-status"><SearchX size={32} strokeWidth={1.6} aria-hidden="true"/><h3>No services found</h3><p>Try a different search or clear your filters.</p><button type="button" className="market-button market-button-outline" onClick={clearFilters}>Clear filters</button></div> : <div className="market-service-grid">{shown.map(service => <ServiceCard key={service.id} service={service} user={user} paymentConfig={paymentConfig}/>)}</div>}
+      {loading ? <div role="status" className="market-status">Loading services…</div> : error ? <div role="alert" className="market-status"><p>{error}</p><button type="button" className="market-button market-button-outline" onClick={() => setAttempt(n=>n+1)}>Try again</button></div> : shown.length === 0 ? <div className="market-status"><SearchX size={32} strokeWidth={1.6} aria-hidden="true"/><h3>No services found</h3><p>Try a different search or clear your filters.</p><button type="button" className="market-button market-button-outline" onClick={clearFilters}>Clear filters</button></div> : <div className="market-service-grid">{shown.map(service => <ServiceCard key={service.id} service={service} user={user} paymentConfig={paymentConfig} matchedDispatchEnabled={dispatch.enabled} disableMatchedDispatch={dispatch.disable}/>)}</div>}
     </section>
   </div></main>;
 };
 
-const ServiceCard = ({ service, user, paymentConfig }) => {
+const ServiceCard = ({ service, user, paymentConfig, matchedDispatchEnabled=false, disableMatchedDispatch=()=>{} }) => {
   const [bookingOpen, setBookingOpen] = useState(false);
   const [allowPartnerReassignment,setAllowPartnerReassignment]=useState(false);
   const [bookingMethod,setBookingMethod]=useState('enquiry');
   const cashAmount=cashPricePaise(service.price);
+  const [allowMatchedDispatch,setAllowMatchedDispatch]=useState(false);
+  const [matchedNotice,setMatchedNotice]=useState('');
+  const matchedIntent=useRef(null);
   const bookingBusy=useRef(false);
-  const changeBookingOpen=open=>{setAllowPartnerReassignment(false);setBookingMethod('enquiry');setBookingOpen(open);};
+  const changeBookingOpen=open=>{setAllowPartnerReassignment(false);setBookingMethod('enquiry');setAllowMatchedDispatch(false);setMatchedNotice('');setBookingOpen(open);};
   const [scheduledDate, setScheduledDate] = useState('');
   const [notes, setNotes] = useState('');
   const [address, setAddress] = useState('');
   const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
   const [paymentEligible,setPaymentEligible]=useState(false);
+  const [quoteMismatch,setQuoteMismatch]=useState(false);
   const [acceptPolicy,setAcceptPolicy]=useState(false);
   useEffect(()=>{
-    let active=true;setPaymentEligible(false);setAcceptPolicy(false);
-    if(bookingOpen&&paymentConfig.mode==='production'&&paymentConfig.booking&&user?.role==='customer'){
-      axios.get(`${API}/cashfree/eligibility/${encodeURIComponent(service.id)}`).then(r=>{if(active)setPaymentEligible(r.data.allowed===true);}).catch(()=>{});
+    let active=true;setPaymentEligible(false);setQuoteMismatch(false);setAcceptPolicy(false);
+    if(bookingOpen&&['sandbox','production'].includes(paymentConfig.mode)&&paymentConfig.booking&&user?.role==='customer'){
+      getCashfreeEligibility(service.id,paymentConfig.mode).then(r=>{
+        if(active){setPaymentEligible(r.allowed&&r.amount_paise===cashAmount);setQuoteMismatch(r.allowed&&r.amount_paise!==cashAmount);}
+      });
     }
     return()=>{active=false;};
-  },[bookingOpen,paymentConfig.mode,paymentConfig.booking,paymentConfig.policy_version,user?.id,user?.role,service.id]);
+  },[bookingOpen,paymentConfig.mode,paymentConfig.booking,paymentConfig.policy_version,user?.id,user?.role,service.id,cashAmount]);
 
   const handleBooking = async () => {
     if (!user) {
@@ -131,20 +139,26 @@ const ServiceCard = ({ service, user, paymentConfig }) => {
 
     if(bookingBusy.current)return;
     if(bookingMethod==="cash"&&cashAmount===null){toast.error("Cash is unavailable for this price.");return;}
-    bookingBusy.current=true;setLoading(true);
+    const useMatch=allowMatchedDispatch===true;
+    if(useMatch&&(bookingMethod!=='enquiry'||!matchedDispatchEnabled)){setMatchedNotice('Matched dispatch is unavailable. Check My Bookings; no selected-provider request was sent.');return;}
+    bookingBusy.current=true;setLoading(true);setMatchedNotice('');
     try {
-      const response=await axios.post(`${API}/bookings`, bookingRequest({
-        service_id: service.id, scheduled_date: new Date(scheduledDate).toISOString(), notes, service_address: address
-      },bookingMethod,allowPartnerReassignment));
-      if(bookingMethod==="cash"&&!validCashCreated(response.data,cashAmount)){
-        toast.error("Cash booking response or amount could not be confirmed. Check My Bookings before trying again.");
-        changeBookingOpen(false);navigate("/customer/bookings");return;
-      }
-      toast.success(bookingMethod==="cash"?"Cash booking requested. No upfront payment collected.":"Booking created successfully!");
+      const fields={service_id:service.id,scheduled_date:new Date(scheduledDate).toISOString(),notes,service_address:address};
+      if(useMatch)matchedIntent.current=dispatchIntent(matchedIntent.current,user.id,fields);
+      const payload=useMatch?unpaidRequestPayload(fields,{matched:true,enabled:matchedDispatchEnabled,manual:false,key:matchedIntent.current.key}):bookingRequest(fields,bookingMethod,allowPartnerReassignment);
+      const {data}=await axios.post(`${API}/bookings`,payload);
+      if(useMatch&&!dispatchResultConfirmed(data))throw Error('Dispatch response could not be confirmed');
+      if(bookingMethod==='cash'&&!validCashCreated(data,cashAmount)){toast.error('Cash booking response or amount could not be confirmed. Check My Bookings.');changeBookingOpen(false);navigate('/customer/bookings');return;}
+      toast.success(bookingMethod==='cash'?'Cash booking requested. No upfront payment collected.':useMatch?'QA request recorded. Check My Bookings for the current matching status.':'Booking created successfully!');
+      if(useMatch)matchedIntent.current=null;
       changeBookingOpen(false);
       navigate('/customer/bookings');
     } catch (error) {
-      toast.error(apiErrorMessage(error, 'Booking failed'));
+      if(useMatch){
+        setMatchedNotice('Matched request was not confirmed. Check My Bookings before retrying; the same unchanged request reuses its key in this session. No selected-provider request was sent automatically.');
+        if([401,403,503].includes(error?.response?.status))disableMatchedDispatch();
+      }
+      toast.error(apiErrorMessage(error,useMatch?'Unable to confirm the QA dispatch request':'Booking failed'));
     } finally {
       bookingBusy.current=false;setLoading(false);
     }
@@ -153,16 +167,18 @@ const ServiceCard = ({ service, user, paymentConfig }) => {
   const handlePaidBooking=async()=>{
     if(!user){navigate('/login');return;}
     if(user.role!=='customer'){toast.error('Customer access required');return;}
+    if(allowMatchedDispatch){toast.error('Turn off QA matched dispatch before starting any paid checkout.');return;}
     if(!scheduledDate||new Date(scheduledDate)<=new Date()){toast.error('Select a future booking time');return;}
     if(bookingBusy.current)return;
     bookingBusy.current=true;setLoading(true);
     try{
       const live=paymentConfig.mode==='production';
-      if(!paymentConfig.booking||(live&&(!paymentEligible||!acceptPolicy||!address.trim()||!paymentConfig.policy_version)))throw new Error('Review the current payment terms and enter the service address first');
-      const result=await newCashfreeCheckout({kind:'booking',service_id:service.id,scheduled_date:new Date(scheduledDate).toISOString(),notes,service_address:address,...(live?{accepted_policy_version:paymentConfig.policy_version}:{})},paymentConfig.mode,user.id);
-      toast.info(result.status==='paid'?(live?'Payment confirmed; booking request created':'Sandbox payment confirmed; booking created'):result.status==='review'?'Payment verified; booking needs support review. Do not pay again.':result.status==='expired'?'Checkout expired. Check payment status before starting again.':'Payment pending. Check My Bookings.');
+      if(!paymentConfig.booking||!paymentEligible||cashAmount===null||cashAmount<100)throw new Error('Checkout is unavailable; refresh the listed price.');
+      if(live&&(!acceptPolicy||!address.trim()||!paymentConfig.policy_version))throw new Error('Review the current payment terms and enter the service address first');
+      const result=await newCashfreeCheckout({kind:'booking',service_id:service.id,scheduled_date:new Date(scheduledDate).toISOString(),notes,service_address:address,expected_amount_paise:cashAmount,...(live?{accepted_policy_version:paymentConfig.policy_version}:{})},paymentConfig.mode,user.id);
+      toast.info(result.status==='paid'?(live?'Payment confirmed; booking request created':'Sandbox payment confirmed; booking created'):result.status==='review'?(live?'Payment record needs support review. Do not pay again.':'Sandbox record needs support review. No real money collected.'):result.status==='expired'?'Checkout expired. Check payment status before starting again.':'Payment pending. Check My Bookings.');
       changeBookingOpen(false);navigate('/customer/bookings');
-    }catch(e){toast.error(apiErrorMessage(e,'Checkout unavailable'));}
+    }catch(e){toast.error(apiErrorMessage(e,e?.message||'Checkout unavailable. Check existing payments before retrying.'));changeBookingOpen(false);navigate('/customer/bookings');}
     finally{bookingBusy.current=false;setLoading(false);}
   };
   return (
@@ -201,7 +217,7 @@ const ServiceCard = ({ service, user, paymentConfig }) => {
               </div>
               <fieldset className="market-booking-note space-y-2"><legend className="font-semibold">Booking payment choice</legend>
                 <label className="flex items-start gap-2"><input type="radio" name={`booking-method-${service.id}`} data-testid="booking-method-enquiry" checked={bookingMethod==='enquiry'} disabled={loading} onChange={()=>setBookingMethod('enquiry')}/><span>Standard booking enquiry (no payment collected)</span></label>
-                <label className="flex items-start gap-2"><input type="radio" name={`booking-method-${service.id}`} data-testid="booking-method-cash" checked={bookingMethod==='cash'} disabled={loading||cashAmount===null} onChange={()=>{setBookingMethod('cash');setAllowPartnerReassignment(false);}}/><span>Pay in cash to the selected partner after service{cashAmount!==null?` · ${formatServicePrice(service.price)}`:''}</span></label>
+                <label className="flex items-start gap-2"><input type="radio" name={`booking-method-${service.id}`} data-testid="booking-method-cash" checked={bookingMethod==='cash'} disabled={loading||cashAmount===null||allowMatchedDispatch} onChange={()=>{setBookingMethod('cash');setAllowPartnerReassignment(false);}}/><span>Pay in cash to the selected partner after service{cashAmount!==null?` · ${formatServicePrice(service.price)}`:''}</span></label>
                 {bookingMethod==='cash'?<p data-testid="cash-booking-explanation">No upfront payment in the app. The server confirms the booked amount. Cash is recorded only after service; this request keeps the selected partner (no admin reassignment).</p>:<p>Listed price {formatServicePrice(service.price)}. This enquiry does not collect payment.</p>}
               </fieldset>
               <div>
@@ -215,23 +231,26 @@ const ServiceCard = ({ service, user, paymentConfig }) => {
                   rows="3"
                 />
               </div>
-              {bookingMethod==='enquiry'&&<div className="market-booking-note"><label className="flex items-start gap-2"><input type="checkbox" className="mt-1 shrink-0" data-testid="allow-partner-reassignment" checked={allowPartnerReassignment} disabled={loading} onChange={e=>setAllowPartnerReassignment(e.target.checked)}/><span>Allow Endless Path to assign another provider for this exact service at the same price.</span></label><p className="mt-2 text-xs">Optional, for the unpaid booking enquiry only. Leave this unchecked to request the listed provider. It does not apply to any paid checkout or cash booking.</p></div>}
+              {bookingMethod==='enquiry'&&<div className="market-booking-note"><label className="flex items-start gap-2"><input type="checkbox" className="mt-1 shrink-0" data-testid="allow-partner-reassignment" checked={allowPartnerReassignment} disabled={loading||allowMatchedDispatch} onChange={e=>setAllowPartnerReassignment(e.target.checked)}/><span>Allow Endless Path to assign another provider for this exact service at the same price.</span></label><p className="mt-2 text-xs">Optional, for the unpaid booking enquiry only. Leave this unchecked to request the listed provider. It does not apply to any paid checkout or cash booking.</p></div>}
+              {bookingMethod==='enquiry'&&matchedDispatchEnabled&&<div className="market-booking-note" data-testid="dispatch-customer-choice"><p className="font-semibold text-xs text-amber-800">Matched partners · QA only</p><label className="flex items-start gap-2"><input type="checkbox" className="mt-1 shrink-0" data-testid="allow-matched-dispatch" checked={allowMatchedDispatch} disabled={loading} onChange={e=>{setAllowMatchedDispatch(e.target.checked);if(e.target.checked)setAllowPartnerReassignment(false);}}/><span>Search for an eligible partner for the exact listed service, price and zone instead of requesting only this provider.</span></label><p className="mt-2 text-xs">Unpaid enquiry only. Offers expire; a partner is not guaranteed. A booking credit may be used only after one partner accepts (or an eligible subscription applies). No live notifications or paid checkout. Leave unchecked for the current provider request. This cannot be combined with manual reassignment.</p></div>}
+              {allowMatchedDispatch&&!matchedDispatchEnabled&&<div className="market-booking-note">Matched dispatch is unavailable. Check My Bookings before continuing. <button type="button" className="underline" disabled={loading} onClick={()=>setAllowMatchedDispatch(false)}>Switch to selected-provider request</button></div>}
+              {matchedNotice&&<div role="alert" className="market-booking-note" data-testid="dispatch-request-error">{matchedNotice} <Link to="/customer/bookings" className="underline">My Bookings</Link></div>}
               <Button
                 onClick={handleBooking}
                 data-testid="confirm-booking-btn"
-                disabled={loading}
+                disabled={loading||(allowMatchedDispatch&&!matchedDispatchEnabled)}
                 className="market-button market-button-primary w-full"
               >
-                {loading ? 'Booking...' : bookingMethod==='cash'?'Request cash booking':'Send booking enquiry'}
+                {loading ? 'Booking...' : bookingMethod==='cash'?'Request cash booking':allowMatchedDispatch?'Send matched QA enquiry':'Send booking enquiry'}
               </Button>
               <p className="market-booking-note">Card / UPI: separate secure Cashfree checkout, only when available.</p>
-              {paymentConfig.booking&&paymentConfig.mode==='sandbox'&&<><Button disabled={loading||service.price<1} onClick={handlePaidBooking} className="market-button market-button-outline w-full" data-testid="cashfree-booking-btn">Card / UPI · {formatServicePrice(service.price)} (sandbox test)</Button><p className="market-sandbox-note">Test checkout only; no money collected.</p></>}
+              {paymentConfig.booking&&paymentConfig.mode==='sandbox'&&paymentEligible&&<><Button disabled={loading||allowMatchedDispatch||cashAmount===null||cashAmount<100} onClick={handlePaidBooking} className="market-button market-button-outline w-full" data-testid="cashfree-booking-btn">Card / UPI · {formatServicePrice(service.price)} (sandbox test)</Button><p className="market-sandbox-note">Test checkout only; no money collected.</p></>}
               {paymentConfig.booking&&paymentConfig.mode==='production'&&paymentEligible&&<>
                 <div className="market-booking-note"><label><input type="checkbox" checked={acceptPolicy} onChange={e=>setAcceptPolicy(e.target.checked)}/> I have read the <a href={paymentConfig.terms_url} target="_blank" rel="noreferrer" className="underline">booking terms</a> and <a href={paymentConfig.refund_policy_url} target="_blank" rel="noreferrer" className="underline">refund policy</a>.</label></div>
-                <Button disabled={loading||service.price<1||!acceptPolicy||!address.trim()} onClick={handlePaidBooking} className="market-button market-button-outline w-full" data-testid="cashfree-booking-btn">Card / UPI · Pay {formatServicePrice(service.price)} securely</Button>
+                <Button disabled={loading||allowMatchedDispatch||service.price<1||!acceptPolicy||!address.trim()} onClick={handlePaidBooking} className="market-button market-button-outline w-full" data-testid="cashfree-booking-btn">Card / UPI · Pay {formatServicePrice(service.price)} securely</Button>
                 <p className="market-booking-note">Payment is confirmed by Cashfree before a booking request is created. Provider acceptance is separate. Contact support for paid booking issues; do not pay twice.</p>
               </>}
-              {(!paymentConfig.booking||!['sandbox','production'].includes(paymentConfig.mode)||(paymentConfig.mode==='production'&&!paymentEligible))&&<p className="market-booking-note" data-testid="digital-unavailable">Card / UPI is not enabled for this service or account. Use an enquiry or eligible cash booking.</p>}
+              {(!paymentConfig.booking||!['sandbox','production'].includes(paymentConfig.mode)||!paymentEligible)&&<p className="market-booking-note" data-testid="digital-unavailable">{quoteMismatch?'Listed price changed; refresh the service before checkout.':'Card / UPI is not enabled for this service or account. Use an enquiry or eligible cash booking.'}</p>}
             </div>
           </DialogContent>
         </Dialog>

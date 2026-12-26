@@ -109,17 +109,28 @@ async def acknowledge(db,user,event_id):
     if not isinstance(event_id,str) or len(event_id)!=64 or any(c not in "0123456789abcdef" for c in event_id):
         raise HTTPException(404,"Notification not found")
     current=await inbox(db,user)
-    if not any(row["id"]==event_id for row in current["items"]):
+    item=next((row for row in current["items"] if row["id"]==event_id),None)
+    if not item:
         raise HTTPException(404,"Notification not found")
+    # Keep acknowledgement only for the already bounded inbox event window.
+    # Never extend retention on repeat acknowledgement.
+    expires_at=timestamp(item["at"])+timedelta(days=WINDOW_DAYS)
     # User/role-scoped deterministic _id prevents duplicate acknowledgement.
     key=digest(user["sub"],user["role"],event_id)
     try:
         await db.notification_reads.update_one({"_id":key},
-            {"$setOnInsert":{"user_id":user["sub"],"role":user["role"],"event_id":event_id,"read_at":datetime.now(timezone.utc).isoformat()}},upsert=True)
+            {"$setOnInsert":{"user_id":user["sub"],"role":user["role"],"event_id":event_id,"read_at":datetime.now(timezone.utc).isoformat(),"expires_at":expires_at}},upsert=True)
     except DuplicateKeyError:
         if not await db.notification_reads.find_one({"_id":key,"user_id":user["sub"],"role":user["role"],"event_id":event_id},{"_id":1}):
             raise
+    # Existing pre-TTL acknowledgements receive the same event expiry only
+    # on authenticated repeat acknowledgement. Bulk legacy cleanup requires
+    # a separate owner-approved migration; no silent deletion at import.
+    await db.notification_reads.update_one({"_id":key,"user_id":user["sub"],"role":user["role"],"event_id":event_id,"expires_at":{"$exists":False}},{"$set":{"expires_at":expires_at}})
     return {"id":event_id,"read":True}
+
+async def ensure_indexes(db):
+    await db.notification_reads.create_index("expires_at",expireAfterSeconds=0)
 
 def install(router,db_getter,auth):
     @router.get("/notifications")

@@ -99,6 +99,7 @@ def test_cashfree_subscription(qa,gateway,plan,amount):
 
 def test_cashfree_pending_resume(qa,gateway):
     o=start(qa);h=headers(qa,"customer")
+    gateway[1].return_value={"order_id":o["order_id"],"order_status":"ACTIVE"}
     assert qa.c.get("/api/cashfree/checkouts",headers=h).json()[0]["order_id"]==o["order_id"]
     assert qa.c.post("/api/cashfree/checkout/"+o["order_id"]+"/resume",headers=h).json()==o
     assert gateway[0].await_count==1

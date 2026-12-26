@@ -95,7 +95,7 @@ def test_withdraw_reopens_eligibility_but_not_captured_review(prod):
     assert live_confirm(prod,key).json()['status']=='review'
     withdraw=prod.c.post(URL+'/withdraw',headers=h(actor),json={'password':PASS,'confirmation':WITHDRAW})
     assert withdraw.status_code==200 and withdraw.json()['status']=='withdrawn'
-    assert prod.c.get('/api/cashfree/eligibility/'+str(prod.service),headers=live_headers(prod,'customer')).json()=={'allowed':True}
+    assert prod.c.get('/api/cashfree/eligibility/'+str(prod.service),headers=live_headers(prod,'customer')).json()['allowed'] is True
     # Support review already recorded; withdrawal does not create a booking/refund.
     assert live_confirm(prod,key).json()['status']=='review'
     assert run(prod.db.cashfree_live_orders.find_one({'_id':key}))['status']=='paid_pending_review'

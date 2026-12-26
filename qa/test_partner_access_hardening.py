@@ -33,6 +33,8 @@ def gps_start(q,b):
 @pytest.mark.parametrize("revoked",["pending","rejected","blocked"])
 def test_nonapproved_partner_cannot_take_work_or_view_sensitive_customer_data(q,revoked,monkeypatch):
     monkeypatch.setenv("FOREGROUND_GPS_ENABLED","1")
+    monkeypatch.setenv("ENDLESS_PATH_DEPLOYMENT","preview")
+    monkeypatch.setenv("STAGING_MODE","1")
     pending=booking(q)
     travelling=booking(q)
     assert status(q,travelling,"accepted").status_code==200

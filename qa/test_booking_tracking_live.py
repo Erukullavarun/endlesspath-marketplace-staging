@@ -14,6 +14,8 @@ POINT={'latitude':0.123111,'longitude':0.654999,'accuracy_m':9,'consent':True}
 @pytest.fixture(autouse=True)
 def enable_precise_locally(monkeypatch):
     monkeypatch.setenv("FOREGROUND_GPS_ENABLED","1")
+    monkeypatch.setenv("ENDLESS_PATH_DEPLOYMENT","preview")
+    monkeypatch.setenv("STAGING_MODE","1")
 
 def pin_for(b):
     return {**PIN,"expected_provider_id":b["provider_id"]}
@@ -192,3 +194,12 @@ def test_reassignment_revokes_old_pin_and_requires_fresh_consent(qa):
     assert qa.c.put(url(b,"job-pin"),headers=headers(qa,"customer"),json=pin_for(b)).status_code==409
     assert qa.c.put(url(b,"job-pin"),headers=headers(qa,"customer"),json={**PIN,"expected_provider_id":partner}).status_code==200
     assert get(qa,b)["customer_job_pin"]["latitude"]==PIN["latitude"]
+
+@pytest.mark.parametrize("deployment,stage",[("production","1"),("preview","0"),("preview",""),("","1")])
+def test_foreground_gps_requires_protected_preview_even_if_flag_set(qa,monkeypatch,deployment,stage):
+    monkeypatch.setenv("ENDLESS_PATH_DEPLOYMENT",deployment)
+    monkeypatch.setenv("STAGING_MODE",stage)
+    assert not tracking.enabled()
+    b=live(qa)
+    assert qa.c.put(url(b,"job-pin"),headers=headers(qa,"customer"),json=pin_for(b)).status_code==403
+    assert qa.c.post(url(b,"live-location/start"),headers=headers(qa,"provider"),json={"consent":True,"precision":"precise"}).status_code==403

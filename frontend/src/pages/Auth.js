@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth, apiErrorMessage } from '../context/AuthContext';
 import { Mail, Lock, User, Phone, Briefcase, Calendar } from 'lucide-react';
@@ -10,24 +10,38 @@ export const LoginPage = () => {
   const [loading, setLoading] = useState(false);
   const [challenge, setChallenge] = useState(null);
   const [otp, setOtp] = useState('');
-  const { login, confirmOtp } = useAuth();
+  const [phonePilot,setPhonePilot]=useState(false);
+  const [method,setMethod]=useState('password');
+  const [phone,setPhone]=useState('');
+  const [consent,setConsent]=useState(false);
+  const busy=useRef(false), touched=useRef(false);
+  const { login, confirmOtp, phonePilotCapability, beginPhonePilot, confirmPhonePilot } = useAuth();
+  useEffect(()=>{let active=true;
+    Promise.resolve().then(()=>phonePilotCapability?.()).then(enabled=>{if(active&&enabled===true){setPhonePilot(true);if(!touched.current)setMethod('phone');}}).catch(()=>{});
+    return()=>{active=false;};
+  },[phonePilotCapability]);
+  const switchMethod=(next)=>{if(busy.current)return;touched.current=true;setChallenge(null);setOtp('');setPassword('');setPhone('');setConsent(false);setMethod(next);};
   const navigate = useNavigate();
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    setLoading(true);
+    if(busy.current)return;
+    touched.current=true;busy.current=true;setLoading(true);
     try {
-      const user = challenge ? await confirmOtp(challenge.challenge_id, otp) : await login(email, password);
-      if (user.otp_required) { setChallenge(user); setPassword(''); return; }
+      if(method==='phone'&&!challenge&&(!phonePilot||!consent))return;
+      const user = method==='phone'
+        ? (challenge ? await confirmPhonePilot(challenge.challenge_id,otp) : await beginPhonePilot(phone,consent))
+        : (challenge ? await confirmOtp(challenge.challenge_id, otp) : await login(email, password));
+      if (user.otp_required) { setChallenge(user); setPassword(''); setPhone(''); setConsent(false); return; }
       toast.success('Login successful!');
       if (new URLSearchParams(window.location.search).get('next') === 'account-deletion') navigate('/account-deletion');
       else if (user.role === 'customer') navigate('/customer/dashboard');
       else if (user.role === 'provider') navigate('/provider/dashboard');
       else if (user.role === 'admin') navigate('/admin/dashboard');
     } catch (error) {
-      toast.error(apiErrorMessage(error, 'Login failed'));
+      toast.error(method==='phone' ? (challenge ? 'Invalid or expired verification code. Try again or restart.' : 'Verification unavailable. Please try again.') : apiErrorMessage(error, 'Login failed'));
     } finally {
-      setLoading(false);
+      busy.current=false;setLoading(false);
     }
   };
 
@@ -35,15 +49,20 @@ export const LoginPage = () => {
     <div className="min-h-screen flex items-center justify-center p-4">
       <div className="glass-card p-8 w-full max-w-md">
         <h2 className="text-3xl font-heading font-bold gradient-text mb-6">Welcome Back</h2>
+        {phonePilot&&!challenge&&<div role="group" aria-label="Sign-in method" className="flex gap-2 mb-4"><button type="button" data-testid="phone-pilot-tab" aria-pressed={method==='phone'} disabled={loading} className={method==='phone'?'btn-primary flex-1':'btn-secondary flex-1'} onClick={()=>switchMethod('phone')}>Mobile OTP test</button><button type="button" data-testid="password-tab" aria-pressed={method==='password'} disabled={loading} className={method==='password'?'btn-primary flex-1':'btn-secondary flex-1'} onClick={()=>switchMethod('password')}>Email & password</button></div>}
         <form onSubmit={handleSubmit} className="space-y-4">
           {challenge ? <div>
             <label className="text-slate-300 text-sm mb-2 block" htmlFor="login-otp">Verification code</label>
-            <p className="text-sm text-slate-400 mb-3">Enter the six-digit code sent to {challenge.destination}. It expires in {Math.ceil((challenge.expires_in || 300) / 60)} minute(s).</p>
+            <p className="text-sm text-slate-400 mb-3">{method==='phone' ? "If this number is eligible, a verification code will arrive shortly. Enter the six digits from your SMS. Never share your code." : `Enter the six-digit code sent to ${challenge.destination}. It expires in ${Math.ceil((challenge.expires_in || 300) / 60)} minute(s).`}</p>
             <input id="login-otp" data-testid="login-otp-input" inputMode="numeric" autoComplete="one-time-code"
               value={otp} onChange={e=>setOtp(e.target.value.replace(/[^0-9]/g,'').slice(0,6))}
               pattern="[0-9]{6}" required className="w-full bg-slate-950 border border-slate-800 rounded-lg p-3 text-slate-200"/>
-            <button type="button" className="text-violet-400 mt-3" onClick={()=>{setChallenge(null);setOtp('');}}>Start sign-in again</button>
-          </div> : <>
+            <button type="button" className="text-violet-400 mt-3" disabled={loading} onClick={()=>switchMethod(method)}>Start sign-in again</button>
+          </div> : method==='phone'&&phonePilot ? <>
+          <p className="text-sm text-slate-300" data-testid="phone-pilot-notice">Private customer test only. Use the approved test number. Existing account required; no new account is created.</p>
+          <div><label htmlFor="pilot-mobile" className="text-slate-300 text-sm mb-2 block">Mobile number</label><div className="relative"><Phone className="absolute left-3 top-3 text-slate-500" size={20}/><input id="pilot-mobile" data-testid="phone-pilot-mobile" type="tel" inputMode="tel" autoComplete="tel" maxLength={40} required value={phone} onChange={e=>{touched.current=true;setPhone(e.target.value);setConsent(false);}} placeholder="+91 mobile number" className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-10 pr-4 py-3 text-slate-200"/></div></div>
+          <label className="flex gap-2 items-start text-sm text-slate-300"><input type="checkbox" data-testid="phone-pilot-consent" checked={consent} onChange={e=>setConsent(e.target.checked)} required className="mt-1"/>I request one test SMS to my approved mobile number.</label>
+          </> : <>
           <div>
             <label className="text-slate-300 text-sm mb-2 block">Email</label>
             <div className="relative">
@@ -52,7 +71,7 @@ export const LoginPage = () => {
                 type="email"
                 data-testid="login-email-input"
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => {touched.current=true;setEmail(e.target.value);}}
                 className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-10 pr-4 py-3 text-slate-200 focus:ring-2 focus:ring-violet-500 focus:border-transparent outline-none transition-all placeholder:text-slate-600"
                 placeholder="your@email.com"
                 required
@@ -67,7 +86,7 @@ export const LoginPage = () => {
                 type="password"
                 data-testid="login-password-input"
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                onChange={(e) => {touched.current=true;setPassword(e.target.value);}}
                 className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-10 pr-4 py-3 text-slate-200 focus:ring-2 focus:ring-violet-500 focus:border-transparent outline-none transition-all placeholder:text-slate-600"
                 placeholder="••••••••"
                 required
@@ -78,16 +97,16 @@ export const LoginPage = () => {
           <button
             type="submit"
             data-testid="login-submit-btn"
-            disabled={loading}
+            disabled={loading||(method==='phone'&&!challenge&&(!consent||!phone.trim()))}
             className="w-full btn-primary"
           >
-            {loading ? 'Please wait...' : challenge ? 'Verify code' : 'Login'}
+            {loading ? 'Please wait...' : challenge ? 'Verify code' : method==='phone' ? 'Send test OTP' : 'Login'}
           </button>
         </form>
-        <p className="text-center text-slate-400 mt-6">
+        {method!=='phone'&&<p className="text-center text-slate-400 mt-6">
           Don't have an account?{' '}
           <Link to="/register" data-testid="register-link" className="text-violet-400 hover:text-violet-300">Register</Link>
-        </p>
+        </p>}
       </div>
     </div>
   );

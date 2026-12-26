@@ -154,14 +154,14 @@ async def limit_daily(db,recipient,now):
     update=await db.otp_limits.update_one({"_id":key,"count":{"$lt":10}},{"$inc":{"count":1}})
     if not update.modified_count:raise HTTPException(429,"Daily OTP limit reached. Try again tomorrow.")
 
-async def begin(db,user):
+async def begin(db,user,*,purpose="password",challenge_id=None):
     channel,recipient,masked=recipient_for(user)
     now=datetime.now(timezone.utc)
     user_id=str(user["_id"])
-    challenge=secrets.token_urlsafe(32)
+    challenge=challenge_id or secrets.token_urlsafe(32)
     code=f"{secrets.randbelow(1000000):06d}"
     managed=messagecentral_enabled(channel)
-    doc={"challenge_id":challenge,"channel":channel,"code_digest":None if managed else digest(challenge+":"+code),
+    doc={"challenge_id":challenge,"channel":channel,"purpose":purpose,"recipient_binding":digest("recipient:"+recipient),"code_digest":None if managed else digest(challenge+":"+code),
          "provider":"messagecentral" if managed else "local","provider_id":None,
          "expires_at":now+timedelta(minutes=5),"next_send":now+timedelta(seconds=60),
          "attempts_left":5,"delivered":False,"used":False}
@@ -185,10 +185,14 @@ async def begin(db,user):
         raise
     return {"otp_required":True,"challenge_id":challenge,"channel":channel,"destination":masked,"expires_in":timeout}
 
-async def confirm(db,request):
+async def confirm(db,request,*,purpose="password",user_id=None,recipient_binding=None):
     now=datetime.now(timezone.utc)
     filters={"challenge_id":request.challenge_id,"used":False,"delivered":True,
              "expires_at":{"$gt":now},"attempts_left":{"$gt":0}}
+    if purpose=="password":
+        filters["$or"]=[{"purpose":"password"},{"purpose":{"$exists":False}}] # preserve legacy password-first challenges
+    else:
+        filters.update({"purpose":purpose,"_id":user_id,"recipient_binding":recipient_binding})
     record=await db.otp_challenges.find_one_and_update(filters,{"$inc":{"attempts_left":-1}},return_document=ReturnDocument.AFTER)
     if not record:
         raise HTTPException(400,"Invalid or expired verification code")

@@ -29,7 +29,8 @@ def test_callback_requires_matching_provider_amount(qa,hook):
     provider,secret=hook;o=start(qa);key=o["order_id"]
     provider[1].return_value={"order_id":key,"order_status":"PAID","order_amount":200,"order_currency":"INR"}
     raw,h=event(key,secret)
-    assert post(qa,raw,h).status_code==409
+    assert post(qa,raw,h).json()["status"]=="review"
+    assert run(qa.db.cashfree_orders.find_one({"_id":key}))["status"]=="payment_mismatch_review"
     assert run(qa.db.bookings.count_documents({"payment_order_id":key}))==0
 
 def test_callback_does_not_fulfil_pending_payment(qa,hook):

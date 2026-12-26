@@ -12,6 +12,8 @@ import { Textarea } from '../components/ui/textarea';
 import { BookingQueue, WorkspaceNav, WorkspaceCredit, scheduleLabel, paymentLabel, servicePriceLabel } from '../components/OperationsQueue';
 import { approvedPartner, ownsProviderBooking, providerMayWork, providerMayTransition, providerHistoryRow } from '../lib/partnerAccess';
 import { FinishServiceGesture } from '../components/FinishServiceGesture';
+import { MatchedDispatchPanel } from '../components/MatchedDispatchPanel';
+import { matchedBooking } from '../lib/matchedDispatch';
 
 export const ProviderDashboard = () => {
   const { user } = useAuth();
@@ -319,10 +321,11 @@ export const ProviderServices = () => {
 export const ProviderBookings = () => {
   const {user}=useAuth();
   const {bookings,loading,error,refresh:fetchBookings}=useBookingFeed('provider');
+  // A matched offer is not a booking record. Defensively display matched details only for the assigned account.
   const [updating,setUpdating]=useState(false);
   const inflight=useRef(false);
   const current=useRef();current.current={bookings,user,loading,error};
-  const ownRows=bookings.filter(b=>ownsProviderBooking(b,user));
+  const ownRows=bookings.filter(b=>ownsProviderBooking(b,user)&&(!matchedBooking(b)||(["assigned","cancelled"].includes(b.dispatch_state)&&b.provider_id===user?.id)));
   const safeRows=ownRows.map(b=>providerHistoryRow(b,user,loading||!!error));
 
   const updateStatus = async (bookingId, status) => {
@@ -349,8 +352,9 @@ export const ProviderBookings = () => {
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <h1 className="text-3xl md:text-4xl font-heading font-bold gradient-text mb-4">Booking Requests & Schedule</h1>
         <WorkspaceNav role="provider" current="/provider/bookings"/>
+        <MatchedDispatchPanel user={user} onAssigned={fetchBookings}/>
         <div className="mb-4 flex justify-between items-center gap-2"><p className="text-sm text-slate-300">Your requested and assigned jobs. Refreshes while open.</p><Button className="btn-secondary" data-testid="provider-booking-refresh" onClick={fetchBookings} disabled={loading||updating}>Refresh</Button></div>
-        {error && <p role="alert" className="text-red-300 mb-4">{error} {bookings.length?'Loaded records may be stale; status actions are disabled.':''} <button className="underline" onClick={fetchBookings}>Retry</button></p>}
+        {error && <p role="alert" className="text-red-300 mb-4">{error} {safeRows.length?'Loaded records may be stale; status actions are disabled.':''} <button className="underline" onClick={fetchBookings}>Retry</button></p>}
 
         {loading ? (
           <div className="text-center py-20">

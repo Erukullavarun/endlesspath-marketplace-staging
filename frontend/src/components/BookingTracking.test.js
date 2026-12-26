@@ -1,6 +1,6 @@
 import React,{act} from 'react';
 import {createRoot} from 'react-dom/client';
-import {BookingTimeline} from './BookingTracking';
+import {BookingTimeline,ProviderLocation} from './BookingTracking';
 jest.mock('axios');
 jest.mock("./ui/button",()=>({Button:({children,...props})=><button {...props}>{children}</button>}));
 let div,root;
@@ -31,4 +31,19 @@ test('pending and failed payments are not labelled unpaid enquiries or paid',()=
  act(()=>root.render(<BookingTimeline booking={{...booking,payment_status:'pending',payment_mode:'cashfree_production'}}/>));
  expect(div.textContent).toContain('Payment pending');
  expect(div.textContent).not.toContain('Unpaid enquiry');
+});
+
+test('GPS QA WebView never renders legacy approximate collection; precise gate remains authoritative',()=>{
+ const original=navigator.userAgent;
+ Object.defineProperty(navigator,'userAgent',{configurable:true,value:'Synthetic WebView EndlessPathForegroundGPSQA/1'});
+ try {
+   const active={...booking,status:'on_the_way',provider_work_allowed:true,provider_access_restricted:false,assigned_provider_available:true,foreground_tracking_allowed:false};
+   act(()=>root.render(<ProviderLocation booking={active} refresh={jest.fn()}/>));
+   expect(div.textContent).not.toContain('Share my current location');
+   expect(div.textContent).not.toContain('Start live GPS sharing');
+   act(()=>root.render(<ProviderLocation booking={{...active,foreground_tracking_allowed:true}} refresh={jest.fn()}/>));
+   expect(div.textContent).not.toContain('Share my current location');
+   expect(div.textContent).toContain('Start live GPS sharing');
+   expect([...div.querySelectorAll('button')].find(x=>x.textContent==='Start live GPS sharing').disabled).toBe(true);
+ } finally {Object.defineProperty(navigator,'userAgent',{configurable:true,value:original});}
 });

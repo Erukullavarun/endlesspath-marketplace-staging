@@ -2,7 +2,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Literal, Optional
 from uuid import UUID
 from fastapi import HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictInt
 from bson import ObjectId
 from pymongo.errors import DuplicateKeyError
 from cashfree_sandbox import paise
@@ -22,49 +22,94 @@ class CheckoutRequest(BaseModel):
     notes: Optional[str]=Field(default=None,max_length=2000)
     service_address: Optional[str]=Field(default=None,max_length=500)
     accepted_policy_version: Optional[str]=Field(default=None,max_length=80)
+    # Optional optimistic quote check, never the price charged by the server.
+    expected_amount_paise: Optional[StrictInt]=Field(default=None,ge=100,le=1000000000)
 
 def now():return datetime.now(timezone.utc)
 def oid(v):return ObjectId(v) if ObjectId.is_valid(v) else v
 
+async def sandbox_eligible(db,user,service_id):
+    if user.get("role")!="customer":raise HTTPException(403,"Customer access required")
+    await ensure_no_pending_request(db,user["sub"])
+    customer=await db.users.find_one({"_id":oid(user["sub"]),"role":"customer","is_active":True})
+    if not customer:raise HTTPException(409,"Customer account unavailable")
+    svc=await db.services.find_one({"_id":oid(service_id or "")})
+    if not svc or not svc.get("is_active",True):raise HTTPException(404,"Service unavailable")
+    await ensure_no_pending_request(db,svc["provider_id"],provider=True)
+    await provider_access.require_active_approved(db,svc["provider_id"],customer_context=True)
+    amount=paise(svc["price"])
+    return customer,svc,amount
+
+def scheduled(value):
+    try:
+        dt=datetime.fromisoformat((value or "").replace("Z","+00:00"))
+        if dt.tzinfo is None or dt<=now():raise ValueError()
+        return dt
+    except (ValueError,TypeError,OverflowError):raise HTTPException(422,"Select a future booking time")
+
+def result(record,status):
+    payload={"status":status,"kind":record["kind"],"mode":"sandbox","order_id":record["_id"]}
+    if status=="paid":payload["reference_id"]=str(record["reference"])
+    if status=="review":payload["detail"]="Sandbox payment record requires support review; do not pay again. No real money collected."
+    return payload
+
+def quote_matches(data,amount):
+    if data.expected_amount_paise is not None and data.expected_amount_paise!=amount:
+        raise HTTPException(409,"Service price changed; refresh your quote before checkout")
+
+def request_payload(data):
+    # Old persisted requests predate expected_amount_paise; omit when absent.
+    return data.model_dump(mode="json",exclude={"accepted_policy_version"}|({"expected_amount_paise"} if data.expected_amount_paise is None else set()))
+
 async def create_checkout(db,gateway,data,user):
     if user["role"]!="customer":raise HTTPException(403,"Customer access required")
     if not gateway.configured():raise HTTPException(503,"Cashfree sandbox is not configured")
-    # A previously-created session is still verifiable, but must not be reopened
-    # to authorize a new test payment after a deletion request.
     await ensure_no_pending_request(db,user["sub"])
     key="ep_"+data.request_id.hex
-    payload=data.model_dump(mode="json",exclude={"accepted_policy_version"})
+    payload=request_payload(data)
     record=await db.cashfree_orders.find_one({"_id":key,"user_id":user["sub"]})
     if record:
         if record["request"]!=payload:raise HTTPException(409,"Start a new checkout for changed details")
-        if record.get("kind")=="booking":
-            provider_id=record.get("booking",{}).get("provider_id")
-            if not provider_id:raise HTTPException(409,"Existing booking requires review")
+        if record["status"] in ("fulfilled","closed","paid_pending_review","payment_mismatch_review"):
+            return result(record,{"fulfilled":"paid","closed":"expired","paid_pending_review":"review","payment_mismatch_review":"review"}[record["status"]])
+        if record["status"] not in ("created","paid_verified","fulfilling"):
+            raise HTTPException(409,"Check the existing checkout status before retrying")
+        # A create/resume is not review authority. Pause new attempts immediately
+        # for closed/deletion-pending/blocked providers; /confirm remains available.
+        if record["kind"]=="booking" and record["status"]=="created":
+            provider_id=record["booking"]["provider_id"]
             await ensure_no_pending_request(db,provider_id,provider=True)
             await provider_access.require_active_approved(db,provider_id,customer_context=True)
+        # Reconcile a previously opened or verified order before returning its SDK session.
+        if record.get("session") or record["status"]!="created":
+            current=await confirm_checkout(db,gateway,key,user)
+            if current["status"]!="pending":return current
+            record=await db.cashfree_orders.find_one({"_id":key,"user_id":user["sub"]})
+            if record["status"]!="created":return current
+        if record["kind"]=="booking":
+            _,svc,amount=await sandbox_eligible(db,user,record["booking"]["service_id"])
+            if svc["provider_id"]!=record["booking"]["provider_id"] or amount!=record["amount_paise"]:
+                raise HTTPException(409,"Existing order no longer matches this service. Check its status before retrying")
+            scheduled(record["booking"]["scheduled_date"])
         if record.get("session"):return {"order_id":key,"payment_session_id":record["session"],"mode":"sandbox"}
     else:
-        customer=await db.users.find_one({"_id":oid(user["sub"])})
+        customer=await db.users.find_one({"_id":oid(user["sub"]),"role":"customer","is_active":True})
         if not customer:raise HTTPException(404,"Account unavailable")
         record={"_id":key,"user_id":user["sub"],"kind":data.kind,"request":payload,"status":"created","created_at":now().isoformat(),"reference":ObjectId()}
         if data.kind=="booking":
-            svc=await db.services.find_one({"_id":oid(data.service_id or "")})
-            if not svc or not svc.get("is_active",True):raise HTTPException(404,"Service unavailable")
-            await ensure_no_pending_request(db, svc["provider_id"], provider=True)
-            await provider_access.require_active_approved(db,svc["provider_id"],customer_context=True)
-            try:
-                dt=datetime.fromisoformat((data.scheduled_date or "").replace("Z","+00:00"))
-                if dt.tzinfo is None or dt<=now():raise ValueError()
-            except (ValueError,TypeError):raise HTTPException(422,"Select a future booking time")
-            record["amount_paise"]=paise(svc["price"])
-            record["booking"]={"customer_id":user["sub"],"customer_name":customer["full_name"],"provider_id":svc["provider_id"],"provider_name":svc["provider_name"],"service_id":str(svc["_id"]),"service_title":svc["title"],"scheduled_date":dt.isoformat(),"notes":data.notes,"service_address":data.service_address,"price":svc["price"],"tracking_reference":"EP-"+secrets.token_hex(6).upper()}
+            customer,svc,amount=await sandbox_eligible(db,user,data.service_id)
+            dt=scheduled(data.scheduled_date)
+            quote_matches(data,amount)
+            record["amount_paise"]=amount
+            record["booking"]={"customer_id":user["sub"],"customer_name":customer["full_name"],"provider_id":svc["provider_id"],"provider_name":svc["provider_name"],"service_id":str(svc["_id"]),"service_title":svc["title"],"scheduled_date":dt.isoformat(),"notes":data.notes,"service_address":data.service_address,"price":amount/100,"tracking_reference":"EP-"+secrets.token_hex(6).upper()}
         else:
             if data.plan not in PLAN:raise HTTPException(422,"Select a subscription plan")
             record["plan"]=data.plan
             record["amount_paise"]=PLAN[data.plan]
+            quote_matches(data,record["amount_paise"])
         record["customer_details"]={"customer_id":user["sub"],"customer_name":customer["full_name"],"customer_email":customer["email"],"customer_phone":customer["phone"]}
         try:await db.cashfree_orders.insert_one(record)
-        except DuplicateKeyError:raise HTTPException(409,"Checkout is being prepared; retry")
+        except DuplicateKeyError:raise HTTPException(409,"Checkout is being prepared; retry the original request")
     await ensure_no_pending_request(db,user["sub"])
     if record["kind"]=="booking":
         await ensure_no_pending_request(db,record["booking"]["provider_id"],provider=True)
@@ -77,37 +122,76 @@ async def create_checkout(db,gateway,data,user):
             raise HTTPException(503,"Sandbox webhook URL is invalid")
         order_payload["order_meta"]={"notify_url":notify}
     order=await gateway.create_order(order_payload,str(data.request_id))
-    if order.get("order_id")!=key or not order.get("payment_session_id"):raise HTTPException(502,"Checkout session not returned")
-    await db.cashfree_orders.update_one({"_id":key},{"$set":{"session":order["payment_session_id"]}})
-    return {"order_id":key,"payment_session_id":order["payment_session_id"],"mode":"sandbox"}
+    session=order.get("payment_session_id")
+    if order.get("order_id")!=key or not isinstance(session,str) or not session or len(session)>4096:
+        raise HTTPException(502,"Checkout session not returned")
+    # A concurrent confirmation must not be overwritten by a late Create Order result.
+    current=await db.cashfree_orders.update_one({"_id":key,"status":"created"},{"$set":{"session":session}})
+    if not current.matched_count:
+        raise HTTPException(409,"Check the existing checkout status; do not pay again")
+    return {"order_id":key,"payment_session_id":session,"mode":"sandbox"}
+
+async def finish_verified(db,record):
+    key=record["_id"]; scope={"_id":key,"user_id":record["user_id"]}
+    coll=db.cashfree_orders
+    if record["status"]=="paid_verified":
+        decision="fulfilling"
+        if record["kind"]=="booking":
+            existing=await db.bookings.find_one({"_id":record["reference"]},{"_id":1})
+            if not existing:
+                try:
+                    scheduled(record["booking"]["scheduled_date"])
+                    await provider_access.require_active_approved(db,record["booking"]["provider_id"],customer_context=True)
+                except HTTPException:decision="paid_pending_review"
+        await coll.update_one({**scope,"status":"paid_verified"},{"$set":{"status":decision}})
+    record=await coll.find_one(scope)
+    if record["status"] in ("paid_pending_review","payment_mismatch_review"):return result(record,"review")
+    if record["status"]=="fulfilled":return result(record,"paid")
+    if record["status"]!="fulfilling":return result(record,"pending")
+    stamp=datetime.fromisoformat(record["test_verified_at"])
+    if record["kind"]=="booking":
+        target=db.bookings
+        payload={**record["booking"],"status":"pending","created_at":stamp.isoformat(),"completed_at":None,"payment_status":"paid","payment_mode":"cashfree_sandbox","payment_order_id":key,"timeline":[{"status":"pending","at":stamp.isoformat()}]}
+        link={"payment_order_id":key,"payment_mode":"cashfree_sandbox","customer_id":record["user_id"]}
+    else:
+        target=db.subscriptions
+        payload={"user_id":record["user_id"],"plan_type":record["plan"],"amount":record["amount_paise"]/100,"start_date":stamp.isoformat(),"end_date":(stamp+timedelta(days=30 if record["plan"]=="monthly" else 365)).isoformat(),"is_active":True,"payment_id":"cashfree:"+key,"created_at":stamp.isoformat()}
+        link={"payment_id":"cashfree:"+key,"user_id":record["user_id"]}
+    try:
+        await target.update_one({"_id":record["reference"]},{"$setOnInsert":payload},upsert=True)
+    except DuplicateKeyError:
+        pass
+    if not await target.find_one({"_id":record["reference"],**link},{"_id":1}):
+        await coll.update_one({**scope,"status":"fulfilling"},{"$set":{"status":"paid_pending_review"}})
+        return result(record,"review")
+    await coll.update_one({**scope,"status":"fulfilling"},{"$set":{"status":"fulfilled"}})
+    record=await coll.find_one(scope)
+    return result(record,"paid" if record["status"]=="fulfilled" else "review")
 
 async def confirm_checkout(db,gateway,key,user):
-    record=await db.cashfree_orders.find_one({"_id":key,"user_id":user["sub"]})
+    coll=db.cashfree_orders;scope={"_id":key,"user_id":user["sub"]}
+    record=await coll.find_one(scope)
     if not record:raise HTTPException(404,"Checkout not found")
-    result={"status":"paid","kind":record["kind"],"reference_id":str(record["reference"])}
-    if record["status"]=="fulfilled":return result
-    if record["status"]=="paid_pending_review":return {"status":"review","kind":record["kind"],"mode":"sandbox","detail":"Sandbox payment recorded; booking requires support review. No real money collected."}
+    if record["status"]=="fulfilled":return result(record,"paid")
+    if record["status"] in ("paid_pending_review","payment_mismatch_review"):return result(record,"review")
+    if record["status"] in ("paid_verified","fulfilling"):return await finish_verified(db,record)
     remote=await gateway.get_order(key)
     if remote.get("order_id")!=key:raise HTTPException(502,"Order not confirmed")
     remote_status=remote.get("order_status")
     if remote_status in ("EXPIRED","TERMINATED"):
-        await db.cashfree_orders.update_one({"_id":key,"status":"created"},{"$set":{"status":"closed"}})
-        return {"status":"expired","kind":record["kind"]}
-    if remote_status!="PAID":return {"status":"pending","kind":record["kind"]}
-    if remote.get("order_currency")!="INR" or paise(remote.get("order_amount"))!=record["amount_paise"]:raise HTTPException(409,"Order needs manual review")
-    stamp=now()
-    if record["kind"]=="booking":
-        if not await provider_access.active_approved(db,record["booking"]["provider_id"]):
-            # Preserve the verified synthetic order, do not create new work or
-            # misrepresent it as fulfilled. An existing booking is never erased.
-            existing=await db.bookings.find_one({"_id":record["reference"]},{"_id":1})
-            if not existing:
-                await db.cashfree_orders.update_one({"_id":key,"status":{"$ne":"fulfilled"}},{"$set":{"status":"paid_pending_review","test_verified_at":stamp.isoformat()}})
-                return {"status":"review","kind":"booking","mode":"sandbox","detail":"Sandbox payment recorded; booking requires support review. No real money collected."}
-        booking={**record["booking"],"status":"pending","created_at":stamp.isoformat(),"completed_at":None,"payment_status":"paid","payment_mode":"cashfree_sandbox","payment_order_id":key,"timeline":[{"status":"pending","at":stamp.isoformat()}]}
-        await db.bookings.update_one({"_id":record["reference"]},{"$setOnInsert":booking},upsert=True)
+        await coll.update_one({**scope,"status":"created"},{"$set":{"status":"closed"}})
+        record=await coll.find_one(scope)
+        if record["status"] in ("paid_verified","fulfilling"):return await finish_verified(db,record)
+        return result(record,"paid" if record["status"]=="fulfilled" else "review" if record["status"] in ("paid_pending_review","payment_mismatch_review") else "expired")
+    if remote_status!="PAID":return result(record,"expired" if record["status"]=="closed" else "pending")
+    stamp=now().isoformat()
+    try:matches=remote.get("order_currency")=="INR" and paise(remote.get("order_amount"))==record["amount_paise"]
+    except HTTPException:matches=False
+    if not matches:
+        await coll.update_one({**scope,"status":{"$in":["created","closed"]}},{"$set":{"status":"payment_mismatch_review","test_review_at":stamp}})
+    elif record["status"]=="closed":
+        # Late verified synthetic capture: preserve amount but no fresh obligation.
+        await coll.update_one({**scope,"status":"closed"},{"$set":{"status":"paid_pending_review","test_verified_at":stamp}})
     else:
-        sub={"user_id":record["user_id"],"plan_type":record["plan"],"amount":record["amount_paise"]/100,"start_date":stamp.isoformat(),"end_date":(stamp+timedelta(days=30 if record["plan"]=="monthly" else 365)).isoformat(),"is_active":True,"payment_id":"cashfree:"+key,"created_at":stamp.isoformat()}
-        await db.subscriptions.update_one({"_id":record["reference"]},{"$setOnInsert":sub},upsert=True)
-    await db.cashfree_orders.update_one({"_id":key},{"$set":{"status":"fulfilled"}})
-    return result
+        await coll.update_one({**scope,"status":"created"},{"$set":{"status":"paid_verified","test_verified_at":stamp}})
+    return await finish_verified(db,await coll.find_one(scope))

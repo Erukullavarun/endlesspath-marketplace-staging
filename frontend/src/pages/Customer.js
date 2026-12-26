@@ -8,6 +8,7 @@ import {BookingTimeline,useBookingFeed,statusLabel} from '../components/BookingT
 import {CashBookingRecord} from '../components/CashBookingRecord';
 import {partnerUnavailable} from '../lib/partnerAccess';
 import {CustomerJobPin} from '../components/LiveBookingLocation';
+import { dispatchStateLabel,bookingProviderLabel,matchedBooking } from '../lib/matchedDispatch';
 import { toast } from 'sonner';
 import { Button } from '../components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '../components/ui/dialog';
@@ -49,8 +50,8 @@ export const CustomerDashboard = () => {
     setPaymentBusy(true);
     try {const result=await newCashfreeCheckout({kind:'subscription',plan:plan.type},'sandbox',user?.id);
       if(result.status==='paid'){toast.success('Sandbox subscription activated');await fetchSubscription();await refetchUser();}
-      else toast.info(result.status==='expired'?'Checkout expired. Start a new checkout.':'Payment pending. Check your dashboard.');
-    }catch(e){toast.error(apiErrorMessage(e,'Sandbox checkout unavailable'));}
+      else toast.info(result.status==='expired'?'Checkout expired. Start a new checkout.':result.status==='review'?'Sandbox record needs support review; do not pay again.':'Payment pending. Check your dashboard.');
+    }catch(e){toast.error(apiErrorMessage(e,e?.message||'Sandbox checkout unavailable. Check your existing checkout.'));}
     finally{setPaymentBusy(false);setCheckoutVersion(n=>n+1);}
   };
 
@@ -174,8 +175,8 @@ export const CustomerDashboard = () => {
                   <div className="flex justify-between items-start">
                     <div>
                       <h3 className="font-medium mb-1">{booking.service_title}</h3>
-                      <p className="text-sm text-slate-400">Provider: {booking.provider_name}</p>
-                      {partnerUnavailable(booking)&&<p className="text-amber-200 text-xs">Assigned partner currently unavailable. Contact support about this booking.</p>}
+                      <p className="text-sm text-slate-400">Provider: {bookingProviderLabel(booking)}</p>
+                      {booking.provider_id&&partnerUnavailable(booking)&&<p className="text-amber-200 text-xs">Assigned partner currently unavailable. Contact support about this booking.</p>}
                       <p className="text-xs text-slate-500 mt-1">
                         {new Date(booking.scheduled_date).toLocaleString()}
                       </p>
@@ -186,7 +187,7 @@ export const CustomerDashboard = () => {
                       booking.status === 'pending' ? 'bg-yellow-500/20 text-yellow-400' :
                       'bg-red-500/20 text-red-400'
                     }`}>
-                      {booking.status}
+                      {dispatchStateLabel(booking)||booking.status}
                     </span>
                   </div>
                 </div>
@@ -255,7 +256,7 @@ const BookingCard = ({ booking, fetchBookings, cashDisabled }) => {
       <div className="flex justify-between items-start mb-4">
         <div>
           <h3 className="text-xl font-heading font-bold mb-1">{booking.service_title}</h3>
-          <p className="text-slate-400 text-sm">Provider: {booking.provider_name}</p>
+          <p className="text-slate-400 text-sm">Provider: {bookingProviderLabel(booking)}</p>
         </div>
         <span className={`px-3 py-1 rounded-full text-xs font-medium ${
           booking.status === 'completed' ? 'bg-green-500/20 text-green-400' :
@@ -263,7 +264,7 @@ const BookingCard = ({ booking, fetchBookings, cashDisabled }) => {
           booking.status === 'pending' ? 'bg-yellow-500/20 text-yellow-400' :
           'bg-red-500/20 text-red-400'
         }`}>
-          {statusLabel(booking.status)}
+          {dispatchStateLabel(booking)||statusLabel(booking.status)}
         </span>
       </div>
 
@@ -272,8 +273,9 @@ const BookingCard = ({ booking, fetchBookings, cashDisabled }) => {
         {booking.notes && <p className="text-slate-400">Notes: {booking.notes}</p>}
       </div>
 
-      <BookingTimeline booking={booking} showLocation={booking.assigned_provider_available===true&&!cashDisabled} showJobPin />
-      {partnerUnavailable(booking)?<p data-testid="assigned-partner-unavailable" role="status" className="text-amber-200 mt-3">Assigned partner currently unavailable. Contact support about this booking. No reassignment, cancellation or refund has been confirmed.</p>:!cashDisabled&&<CustomerJobPin booking={booking} refresh={fetchBookings} />}
+      {matchedBooking(booking)&&booking.dispatch_state==='assigned'&&<p className="mt-2 text-xs text-violet-300" data-testid="dispatch-assigned-history">Partner assigned through matched QA request</p>}
+      <BookingTimeline booking={booking} showLocation={!!booking.provider_id&&booking.assigned_provider_available===true&&!cashDisabled} showJobPin={!!booking.provider_id} />
+      {booking.provider_id&&(partnerUnavailable(booking)?<p data-testid="assigned-partner-unavailable" role="status" className="text-amber-200 mt-3">Assigned partner currently unavailable. Contact support about this booking. No reassignment, cancellation or refund has been confirmed.</p>:!cashDisabled&&<CustomerJobPin booking={booking} refresh={fetchBookings} />)}
       <CashBookingRecord booking={booking} role="customer" refresh={fetchBookings} disabled={cashDisabled}/>
       {booking.status === 'completed' && (
         <div className="mt-4 pt-4 border-t border-slate-800">

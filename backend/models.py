@@ -102,6 +102,8 @@ class BookingCreate(BaseModel):
     service_address: Optional[str] = Field(default=None, max_length=500)
     allow_partner_reassignment: StrictBool = False
     payment_method: Optional[Literal["cash"]] = None
+    dispatch_preference: Literal["selected_provider","matched_partners"] = "selected_provider"
+    dispatch_request_key: Optional[str] = Field(default=None, min_length=16, max_length=128,pattern=r"^[A-Za-z0-9_-]+$")
 
 class BookingResponse(BaseModel):
     id: str
@@ -109,8 +111,8 @@ class BookingResponse(BaseModel):
     customer_name: str
     service_id: str
     service_title: str
-    provider_id: str
-    provider_name: str
+    provider_id: Optional[str] = None
+    provider_name: Optional[str] = None
     status: BookingStatus
     scheduled_date: str
     notes: Optional[str] = None
@@ -133,6 +135,8 @@ class BookingResponse(BaseModel):
     provider_live_location: Optional[dict] = None
     allow_partner_reassignment: bool = False
     partner_assigned_by_admin: bool = False
+    dispatch_preference: Literal["selected_provider","matched_partners"] = "selected_provider"
+    dispatch_state: Optional[str] = None
 
 class BookingAssignmentRequest(BaseModel):
     target_service_id: str = Field(min_length=1, max_length=128)

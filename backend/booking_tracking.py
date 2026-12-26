@@ -21,7 +21,11 @@ MAX_ACCURACY_M=5000
 LOCATION_FIELDS={"provider_location":"", "customer_job_pin":"", "provider_live_location":"", "provider_live_session":"", "tracking_last_sample_at":"", "tracking_last_started_at":""}
 
 def enabled():
-    return os.getenv("FOREGROUND_GPS_ENABLED")=="1"
+    # GPS QA is opt-in only on protected preview; a single accidental flag in
+    # production or unprotected preview cannot enable precise location.
+    return (os.getenv("FOREGROUND_GPS_ENABLED")=="1" and
+            os.getenv("ENDLESS_PATH_DEPLOYMENT")=="preview" and
+            os.getenv("STAGING_MODE")=="1")
 
 def require_enabled():
     if not enabled():raise HTTPException(403,"Precise foreground GPS is not enabled")

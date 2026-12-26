@@ -93,7 +93,7 @@ test('approval load failure hides counts and actions, and can retry',async()=>{
  await click('[data-testid="provider-approval-refresh"]');expect(div.querySelector('[data-testid="approve-p1"]')).not.toBeNull();
 });
 test('provider schedule retains existing accept action and refreshes after success',async()=>{
- axios.get.mockResolvedValueOnce({data:bookings}).mockResolvedValue({data:bookings.map(b=>b.id==='one'?{...b,status:'accepted'}:b)});axios.patch.mockResolvedValue({data:{status:'updated'}});
+ let feedReads=0;axios.get.mockImplementation(url=>Promise.resolve({data:url.endsWith('/dispatch/capability')?{enabled:false}:++feedReads===1?bookings:bookings.map(b=>b.id==='one'?{...b,status:'accepted'}:b)}));axios.patch.mockResolvedValue({data:{status:'updated'}});
  await render(<ProviderBookings/>);await select('[data-testid="booking-status-filter"]','pending');
  expect(div.querySelector('[data-testid="booking-two"]')).toBeNull();
  expect(div.textContent).toContain('not an availability calendar');

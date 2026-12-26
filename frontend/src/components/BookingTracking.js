@@ -4,6 +4,7 @@ import {API, apiErrorMessage} from '../context/AuthContext';
 import {Button} from './ui/button';
 import {toast} from 'sonner';
 import {LiveLocationReadout,LiveProviderTracking} from "./LiveBookingLocation";
+import {isConnectedGpsQa} from "../lib/connectedGpsQa";
 import {providerMayShare} from '../lib/partnerAccess';
 import {paymentLabel} from './OperationsQueue';
 
@@ -53,7 +54,7 @@ export function useBookingFeed(role) {
 
 export function ProviderLocation({booking,refresh}) {
   const [busy,setBusy]=useState(false);
-  const allowed=providerMayShare(booking), active=useRef(false), generation=useRef(0);
+  const allowed=providerMayShare(booking), nativeGpsQa=isConnectedGpsQa(), active=useRef(false), generation=useRef(0);
   active.current=allowed;
   useEffect(()=>{
     generation.current++;active.current=allowed;setBusy(false);
@@ -66,7 +67,7 @@ export function ProviderLocation({booking,refresh}) {
     return ()=>{revoke();window.removeEventListener('endlesspath:logout',onLogout);document.removeEventListener('visibilitychange',onHidden);};
   },[booking.id,allowed]);
   const share=()=>{
-    if(!active.current||busy||document.visibilityState==='hidden')return;
+    if(nativeGpsQa||!active.current||busy||document.visibilityState==='hidden')return;
     const g=++generation.current;
     if(!navigator.geolocation) {toast.error('Location is unavailable');return;}
     setBusy(true);
@@ -81,19 +82,21 @@ export function ProviderLocation({booking,refresh}) {
     },()=>{if(g===generation.current){toast.error('Location permission not available');setBusy(false);}},{enableHighAccuracy:false,timeout:10000,maximumAge:60000});
   };
   const stop=async()=>{
-    if(!active.current||busy)return;
+    if(nativeGpsQa||!active.current||busy)return;
     setBusy(true);
     try {await axios.delete(`${API}/bookings/${booking.id}/location`);await refresh();toast.success('Location sharing stopped');}
     catch(error){toast.error(apiErrorMessage(error,'Unable to stop sharing'));}
     finally{setBusy(false);}
   };
-  if(!allowed) return null;
+  if(!allowed||(nativeGpsQa&&booking.foreground_tracking_allowed!==true)) return null;
   return <div className="my-3 p-3 border border-slate-700 rounded">
+    {!nativeGpsQa&&<>
     <p className="text-sm mb-2">Optional: share your approximate current location with only this booking's customer. No background tracking.</p>
     <div className="flex flex-wrap gap-2">
       <Button disabled={busy} onClick={share}>Share my current location</Button>
       {booking.provider_location && <Button disabled={busy} onClick={stop}>Stop sharing</Button>}
     </div>
+    </>}
     <LiveProviderTracking booking={booking} refresh={refresh} disabled={busy}/>
   </div>;
 }

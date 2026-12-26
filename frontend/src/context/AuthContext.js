@@ -71,7 +71,22 @@ export const AuthProvider = ({ children }) => {
     const {data} = await axios.post(`${API}/auth/otp/verify`, { challenge_id, code });
     return acceptSession(data);
   };
+  const phonePilotCapability = useCallback(async () => {
+    const {data} = await axios.get(`${API}/auth/phone-pilot/capability`);
+    return data?.enabled === true;
+  },[]);
+  const beginPhonePilot = async (phone, consent) => {
+    if(consent!==true)throw new Error("Test SMS consent required");
+    const {data} = await axios.post(`${API}/auth/phone-pilot/begin`, {phone,consent:true});
+    if(data?.otp_required!==true||typeof data?.challenge_id!=='string'||data.challenge_id.length<32||data.channel!=='sms'||data.access_token)throw new Error('Unable to request verification');
+    return data;
+  };
+  const confirmPhonePilot = async (challenge_id, code) => {
+    const {data} = await axios.post(`${API}/auth/phone-pilot/verify`, {challenge_id,code});
+    if(data?.user?.role!=='customer')throw new Error('Customer test access required');
+    return acceptSession(data);
+  };
   const register = async (userData) => (await axios.post(`${API}/auth/register`, userData)).data;
-  return <AuthContext.Provider value={{user, loading, login, confirmOtp, register, logout, refetchUser: fetchUser}}>{children}</AuthContext.Provider>;
+  return <AuthContext.Provider value={{user, loading, login, confirmOtp, phonePilotCapability, beginPhonePilot, confirmPhonePilot, register, logout, refetchUser: fetchUser}}>{children}</AuthContext.Provider>;
 };
 export { API };

@@ -5,6 +5,7 @@ import { Button } from './ui/button';
 import { toast } from 'sonner';
 import { providerMayShare } from '../lib/partnerAccess';
 import { createForegroundTracker,LIVE_STATES,PIN_STATES,positionPayload,pointIsFresh,distanceKm,visibleForeground } from '../lib/foregroundTracking';
+import {isConnectedGpsQa} from '../lib/connectedGpsQa';
 
 const locationText=point=>`${Number(point.latitude).toFixed(6)}, ${Number(point.longitude).toFixed(6)}`;
 const endpoint=(id,suffix)=>`${API}/bookings/${encodeURIComponent(id)}/${suffix}`;
@@ -55,7 +56,7 @@ export function LiveProviderTracking({booking,refresh,disabled=false}){
     <h4 className="font-bold">Optional live GPS sharing</h4><p className="text-slate-300 mt-1">While this screen stays open, share a fresh device location about every 12 seconds for up to 30 minutes with only this booking's customer. No background tracking. GPS accuracy varies by device and surroundings.</p>
     <label className="flex items-start gap-2 my-3"><input type="checkbox" checked={consent} disabled={state.active} onChange={e=>setConsent(e.target.checked)}/>I agree to share my precise device GPS with this customer for this active booking.</label>
     <div className="flex flex-wrap gap-2"><Button disabled={!consent||state.active||disabled} onClick={()=>tracker.current?.start(consent)}>Start live GPS sharing</Button><Button disabled={!state.active} onClick={()=>tracker.current?.stop('Stopped sharing')}>Stop live GPS sharing</Button></div>
-    <p role="status" className="text-xs mt-2 text-slate-300">{state.message||'Live tracking is off. Manual approximate sharing remains available separately.'}</p>
+    <p role="status" className="text-xs mt-2 text-slate-300">{state.message||(isConnectedGpsQa()?'Live tracking is off. Arm foreground GPS in the private Android QA header first.':'Live tracking is off. Manual approximate sharing remains available separately.')}</p>
   </section>;
 }
 

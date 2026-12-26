@@ -3,14 +3,15 @@ import {newCashfreeCheckout,openCashfree,getCashfreeConfig,disabledCashfree} fro
 jest.mock('axios');
 beforeEach(()=>{
  jest.resetAllMocks();sessionStorage.clear();
- Object.defineProperty(window,'crypto',{configurable:true,value:{randomUUID:()=> 'c21f4aa5-bfba-45b7-9a00-555be12e2f4a'}});
+ const {TextEncoder}=require('util');global.TextEncoder=TextEncoder;
+ Object.defineProperty(window,'crypto',{configurable:true,value:{randomUUID:()=> 'c21f4aa5-bfba-45b7-9a00-555be12e2f4a',subtle:{digest:jest.fn().mockResolvedValue(new Uint8Array(32).buffer)}}});
 });
 afterEach(()=>{delete window.Cashfree;});
 test('booking checkout verifies status on backend',async()=>{
  const checkout=jest.fn().mockResolvedValue({});
  window.Cashfree=jest.fn(()=>({checkout}));
  axios.post.mockResolvedValueOnce({data:{order_id:'ep_0123456789abcdef0123456789abcdef',payment_session_id:'qa-session',mode:'sandbox'}}).mockResolvedValueOnce({data:{status:'paid',kind:'booking'}});
- expect(await newCashfreeCheckout({kind:'booking',service_id:'fictional'})).toEqual({status:'paid',kind:'booking'});
+ expect(await newCashfreeCheckout({kind:'booking',service_id:'fictional'},'sandbox','fixture-user')).toEqual({status:'paid',kind:'booking'});
  expect(window.Cashfree).toHaveBeenCalledWith({mode:'sandbox'});
  expect(checkout).toHaveBeenCalledWith({paymentSessionId:'qa-session',redirectTarget:'_modal'});
  expect(axios.post.mock.calls[1][0]).toContain('/cashfree/checkout/ep_0123456789abcdef0123456789abcdef/confirm');
@@ -23,7 +24,7 @@ test('unconfirmed sandbox checkout remains pending',async()=>{
 test('subscription uses same sandbox checkout',async()=>{
  window.Cashfree=()=>({checkout:jest.fn().mockResolvedValue({})});
  axios.post.mockResolvedValueOnce({data:{order_id:'ep_abcdef0123456789abcdef0123456789',payment_session_id:'qa-session',mode:'sandbox'}}).mockResolvedValueOnce({data:{status:'paid',kind:'subscription'}});
- expect(await newCashfreeCheckout({kind:'subscription',plan:'yearly'})).toEqual({status:'paid',kind:'subscription'});
+ expect(await newCashfreeCheckout({kind:'subscription',plan:'yearly'},'sandbox','fixture-user')).toEqual({status:'paid',kind:'subscription'});
  expect(axios.post.mock.calls[0][1]).toMatchObject({kind:'subscription',plan:'yearly'});
 });
 
@@ -62,3 +63,37 @@ test('subscription uses same sandbox checkout',async()=>{
   expect(randomUUID).toHaveBeenCalledTimes(1);
   expect(axios.post.mock.calls[0][1].request_id).toBe(axios.post.mock.calls[1][1].request_id);
  });
+
+test('sandbox ambiguous creation retry uses identical scoped UUID',async()=>{
+ const data={kind:'booking',service_id:'fixture',expected_amount_paise:100};
+ const randomUUID=jest.fn().mockReturnValueOnce('c21f4aa5-bfba-45b7-9a00-555be12e2f4a');
+ Object.defineProperty(window,'crypto',{configurable:true,value:{randomUUID,subtle:{digest:jest.fn().mockResolvedValue(new Uint8Array(32).buffer)}}});
+ window.Cashfree=jest.fn(()=>({checkout:jest.fn().mockResolvedValue({})}));
+ axios.post.mockRejectedValueOnce(new Error('lost checkout response'));
+ await expect(newCashfreeCheckout(data,'sandbox','fixture-user')).rejects.toThrow();
+ axios.post.mockResolvedValueOnce({data:{order_id:'ep_0123456789abcdef0123456789abcdef',payment_session_id:'test-session',mode:'sandbox'}}).mockResolvedValueOnce({data:{status:'pending'}});
+ expect((await newCashfreeCheckout(data,'sandbox','fixture-user')).status).toBe('pending');
+ expect(randomUUID).toHaveBeenCalledTimes(1);
+ expect(axios.post.mock.calls[0][1].request_id).toBe(axios.post.mock.calls[1][1].request_id);
+});
+test('failed SDK callback checks authoritative order and does not claim false failure',async()=>{
+ window.Cashfree=jest.fn(()=>({checkout:jest.fn().mockRejectedValue(new Error('closed'))}));
+ axios.post.mockResolvedValueOnce({data:{status:'paid',mode:'sandbox'}});
+ expect((await openCashfree({order_id:'ep_0123456789abcdef0123456789abcdef',payment_session_id:'session',mode:'sandbox'})).status).toBe('paid');
+ expect(axios.post).toHaveBeenCalledTimes(1);
+});
+test('previously verified same-order terminal state never reopens SDK',async()=>{
+ window.Cashfree=jest.fn();
+ const terminal={order_id:'ep_0123456789abcdef0123456789abcdef',mode:'sandbox',status:'review'};
+ expect(await openCashfree(terminal,'sandbox')).toEqual(terminal);
+ expect(window.Cashfree).not.toHaveBeenCalled();
+});
+test('server quote requires matching mode and valid integer amount',async()=>{
+ const {getCashfreeEligibility}=require('./cashfree');
+ axios.get.mockResolvedValueOnce({data:{allowed:true,mode:'sandbox',amount_paise:100}});
+ expect(await getCashfreeEligibility('fixture','sandbox')).toEqual({allowed:true,amount_paise:100});
+ axios.get.mockResolvedValueOnce({data:{allowed:true,mode:'production',amount_paise:100}});
+ expect((await getCashfreeEligibility('fixture','sandbox')).allowed).toBe(false);
+ axios.get.mockResolvedValueOnce({data:{allowed:true,mode:'sandbox',amount_paise:99}});
+ expect((await getCashfreeEligibility('fixture','sandbox')).allowed).toBe(false);
+});

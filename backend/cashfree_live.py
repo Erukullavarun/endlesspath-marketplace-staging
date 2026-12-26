@@ -262,7 +262,9 @@ async def create_checkout(db, gateway, config, data, user):
     key = 'epl_' + data.request_id.hex
     scope = _scope(key, user['sub'])
     coll = _collection(db)
-    payload = data.model_dump(mode='json')
+    payload = data.model_dump(mode='json',exclude={'expected_amount_paise'} if data.expected_amount_paise is None else set())
+    if data.expected_amount_paise is not None and data.expected_amount_paise != paise(service['price']):
+        raise HTTPException(409,'Service price changed; refresh your quote before checkout')
     record = await coll.find_one(scope)
     if record:
         if record['request'] != payload:
@@ -270,6 +272,8 @@ async def create_checkout(db, gateway, config, data, user):
         if record['status'] != 'created' or record['expires_at'] <= now().isoformat():
             raise HTTPException(409, 'Check the existing payment status; do not pay again')
         await provider_access.require_active_approved(db,record['booking']['provider_id'],customer_context=True)
+        if data.expected_amount_paise is not None and data.expected_amount_paise!=record['amount_paise']:
+            raise HTTPException(409,'Existing order amount differs; check its status before a new payment')
         if record.get('session'):
             return {'order_id': key, 'payment_session_id': record['session'], 'mode': 'production'}
     else:
@@ -423,6 +427,7 @@ async def list_checkouts(db,user):
     can_start = new_checkouts_enabled() and not await pending(db,user['sub'])
     return [{'order_id':r['_id'],'kind':'booking','amount_paise':r['amount_paise'],
              'label':r['booking']['service_title'],'has_session':bool(r.get('session')),
+             'can_check':bool(r.get('session') or r['status'] in ('paid_verified','fulfilling','paid_pending_review','payment_mismatch_review')),
              'mode':'production','status':r['status'],
              'can_resume':bool(can_start and r.get('booking',{}).get('provider_id') in available and r['status']=='created' and r['expires_at']>now().isoformat())} for r in records]
 

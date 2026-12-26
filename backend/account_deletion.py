@@ -177,3 +177,22 @@ def install(router, db_getter, auth, verify_password, document_id):
         rows = await db.account_deletion_requests.find(query, {"requested_at": 1, "role": 1}).sort([("requested_at", 1), ("_id", 1)]).skip(offset).limit(limit).to_list(limit)
         total = await db.account_deletion_requests.count_documents(query)
         return {"requests": [{"account_id": row["_id"], "role": row.get("role"), "requested_at": row["requested_at"], "known_blockers": await blockers(db, row["_id"]), "deletion_completed": False, "finalisation_available": False} for row in rows], "offset": offset, "total": total}
+
+
+    @router.get("/admin/account-deletion/requests/{account_id}/inventory")
+    async def deletion_inventory(account_id: str, response: Response, user: dict = Depends(auth)):
+        if user.get("role") != "admin":
+            raise HTTPException(403, "Admin access required")
+        no_cache(response)
+        db = db_getter()
+        row = await db.account_deletion_requests.find_one({"_id": account_id, "status": PENDING}, {"role": 1})
+        if not row or row.get("role") not in ("customer", "provider"):
+            raise HTTPException(404, "Pending deletion request not found")
+        from deletion_inventory import inventory
+        result = await inventory(db, account_id, row["role"])
+        # Request could be withdrawn while counts are read. Never return a
+        # stale inventory for an account that no longer has a pending request.
+        result["known_blockers"] = await blockers(db, account_id)
+        if not await pending(db, account_id):
+            raise HTTPException(409, "Deletion request changed; refresh the queue")
+        return result
