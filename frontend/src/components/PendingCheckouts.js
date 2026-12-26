@@ -12,12 +12,14 @@ export function PendingCheckouts({onPaid}){
   setBusy(true);
   try{
    let result=order.has_session?await confirmCashfree(order.order_id):{status:'pending'};
-   if(result.status!=='paid'&&resume){const r=await axios.post(`${API}/cashfree/checkout/${order.order_id}/resume`);result=await openCashfree(r.data);}
-   if(result.status==='paid'){toast.success('Sandbox payment confirmed');if(onPaid)await onPaid();}
+   if(result.status==='pending'&&resume&&order.can_resume===true){const r=await axios.post(`${API}/cashfree/checkout/${encodeURIComponent(order.order_id)}/resume`);result=await openCashfree(r.data,order.mode);}
+   if(result.status==='paid'){toast.success(order.mode==='production'?'Payment confirmed; booking request created':'Sandbox payment confirmed');if(onPaid)await onPaid();}
+   else if(result.status==='review')toast.info('Payment verified; contact support for booking review. Do not pay again.');
+   else if(result.status==='expired')toast.info('Checkout expired; check status before starting again.');
    else toast.info('Payment not confirmed yet');
    await load();
   }catch(e){toast.error(apiErrorMessage(e,'Unable to check payment'));}
   finally{setBusy(false);}
  };
- return orders.length?<section className="glass-card p-5 mb-6"><h2 className="font-bold text-xl mb-3">Pending sandbox checkouts</h2>{orders.map(o=><div key={o.order_id} className="flex flex-wrap gap-3 py-2 border-t border-slate-700"><p className="mr-auto">{o.label} · ₹{(o.amount_paise/100).toFixed(2)}</p><Button disabled={busy} onClick={()=>check(o,false)}>Check status</Button><Button disabled={busy} onClick={()=>check(o,true)}>Resume checkout</Button></div>)}</section>:null;
+ return orders.length?<section className="glass-card p-5 mb-6"><h2 className="font-bold text-xl mb-3">Recent payment checkouts</h2>{orders.map(o=><div key={o.order_id} className="flex flex-wrap gap-3 py-2 border-t border-slate-700"><p className="mr-auto">{o.label} · ₹{(o.amount_paise/100).toFixed(2)}{o.mode==='sandbox'?' (sandbox)':o.status==='paid_pending_review'||o.status==='payment_mismatch_review'?' · Support review required; do not pay again':''}</p><Button disabled={busy||!o.has_session} onClick={()=>check(o,false)}>Check status</Button>{o.can_resume===true&&<Button disabled={busy} onClick={()=>check(o,true)}>Resume checkout</Button>}</div>)}</section>:null;
 }

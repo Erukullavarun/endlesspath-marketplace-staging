@@ -1,9 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import axios from 'axios';
 import { Users, Briefcase, DollarSign, TrendingUp, Check, X } from 'lucide-react';
 import { API } from '../context/AuthContext';
 import { toast } from 'sonner';
 import { Button } from '../components/ui/button';
+import { BookingQueue, ProviderQueue, WorkspaceNav, WorkspaceCredit, scheduleLabel, bookingStatusLabel, paymentLabel, servicePriceLabel } from '../components/OperationsQueue';
+import { PartnerAssignmentControl, canAssignPartner } from '../components/PartnerAssignment';
 
 export const AdminDashboard = () => {
   const [stats, setStats] = useState(null);
@@ -38,16 +40,17 @@ export const AdminDashboard = () => {
   return (
     <div className="min-h-screen py-8 pb-24 md:pb-8">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <h1 className="text-4xl font-heading font-bold gradient-text mb-8">Admin Dashboard</h1>
+        <h1 className="text-3xl md:text-4xl font-heading font-bold gradient-text mb-4">Admin Dashboard</h1>
+        <WorkspaceNav role="admin" current="/admin/dashboard"/>
 
-        <div className="grid md:grid-cols-4 gap-6 mb-8">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-8">
           <div className="glass-card p-6">
             <div className="flex items-center justify-between mb-4">
               <div className="w-12 h-12 rounded-full bg-gradient-to-r from-violet-500 to-cyan-500 flex items-center justify-center">
                 <Users className="text-white" size={24} />
               </div>
             </div>
-            <p className="text-3xl font-bold gradient-text">{stats?.total_users || 0}</p>
+            <p className="text-3xl font-bold gradient-text">{stats?.total_users ?? '—'}</p>
             <p className="text-slate-400 text-sm">Total Users</p>
           </div>
 
@@ -55,7 +58,7 @@ export const AdminDashboard = () => {
             <div className="w-12 h-12 rounded-full bg-gradient-to-r from-violet-500 to-cyan-500 flex items-center justify-center mb-4">
               <Briefcase className="text-white" size={24} />
             </div>
-            <p className="text-3xl font-bold gradient-text">{stats?.total_bookings || 0}</p>
+            <p className="text-3xl font-bold gradient-text">{stats?.total_bookings ?? '—'}</p>
             <p className="text-slate-400 text-sm">Total Bookings</p>
           </div>
 
@@ -63,7 +66,7 @@ export const AdminDashboard = () => {
             <div className="w-12 h-12 rounded-full bg-gradient-to-r from-violet-500 to-cyan-500 flex items-center justify-center mb-4">
               <TrendingUp className="text-white" size={24} />
             </div>
-            <p className="text-3xl font-bold gradient-text">{stats?.total_providers || 0}</p>
+            <p className="text-3xl font-bold gradient-text">{stats?.total_providers ?? '—'}</p>
             <p className="text-slate-400 text-sm">Total Providers</p>
           </div>
 
@@ -71,9 +74,10 @@ export const AdminDashboard = () => {
             <div className="w-12 h-12 rounded-full bg-gradient-to-r from-violet-500 to-cyan-500 flex items-center justify-center mb-4">
               <DollarSign className="text-white" size={24} />
             </div>
-            <p className="text-3xl font-bold gradient-text">₹{stats?.total_revenue || 0}</p>
-            <p className="text-slate-400 text-sm">Actual Revenue</p>
-            {stats?.payment_mode==='sandbox' && <p className="mt-2 text-xs text-amber-300">Sandbox test total: ₹{stats?.sandbox_payment_total || 0} (not real money)</p>}
+            <p className="text-2xl font-bold text-slate-300">—</p>
+            <p className="text-slate-400 text-sm">Live revenue not available</p>
+            {stats?.payment_mode==='sandbox' && stats.sandbox_payment_total!=null && <p className="mt-2 text-xs text-amber-300" data-testid="sandbox-revenue-notice">Sandbox test total: ₹{stats.sandbox_payment_total} (not real money)</p>}
+            {stats?.payment_mode==='production'&&<div className="mt-2 text-xs text-slate-300">Confirmed gross customer payments: ₹{stats.production_gross_confirmed ?? 0} (not settled or net revenue). Support reviews: {stats.production_paid_review_count ?? 0}; amount mismatches: {stats.production_payment_mismatch_count ?? 0}.</div>}
           </div>
         </div>
 
@@ -100,6 +104,7 @@ export const AdminDashboard = () => {
               Manage Users
             </Button>
             <Button onClick={() => window.location.href = '/admin/bookings'} data-testid="manage-bookings-btn" className="btn-secondary">Booking records</Button>
+            <Button onClick={() => window.location.href = '/admin/account-deletion'} data-testid="manage-deletion-requests-btn" className="btn-secondary">Account deletion requests</Button>
             <Button
               onClick={() => window.location.href = '/admin/categories'}
               data-testid="manage-categories-btn"
@@ -109,6 +114,7 @@ export const AdminDashboard = () => {
             </Button>
           </div>
         </div>
+        <WorkspaceCredit/>
       </div>
     </div>
   );
@@ -117,51 +123,62 @@ export const AdminDashboard = () => {
 export const AdminProviders = () => {
   const [providers, setProviders] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError,setLoadError]=useState('');
+  const [updating,setUpdating]=useState(false);
+  const [refreshing,setRefreshing]=useState(false);
+  const submitting=useRef(false),fetching=useRef(false);
 
   useEffect(() => {
     fetchProviders();
   }, []);
 
   const fetchProviders = async () => {
+    if(fetching.current)return;
+    fetching.current=true;setRefreshing(true);setLoadError('');
     try {
       const response = await axios.get(`${API}/admin/providers`);
+      if(!Array.isArray(response.data))throw Error('Invalid provider records');
       setProviders(response.data);
     } catch (error) {
-      console.error('Failed to fetch providers:', error);
+      setLoadError('Unable to load provider approvals. Please retry.');
     } finally {
-      setLoading(false);
+      fetching.current=false;setRefreshing(false);setLoading(false);
     }
   };
 
   const updateStatus = async (userId, status) => {
+    if(submitting.current || fetching.current || loading || loadError) return;
+    submitting.current=true;setUpdating(true);
     try {
       await axios.patch(`${API}/admin/providers/${userId}/status`, null, {
         params: { status }
       });
       toast.success('Provider status updated!');
-      fetchProviders();
+      await fetchProviders();
     } catch (error) {
-      toast.error('Failed to update status');
-    }
+      toast.error('Unable to update provider status');
+    } finally {submitting.current=false;setUpdating(false);}
   };
 
   return (
     <div className="min-h-screen py-8 pb-24 md:pb-8">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <h1 className="text-4xl font-heading font-bold gradient-text mb-8">Provider Management</h1>
+        <h1 className="text-3xl md:text-4xl font-heading font-bold gradient-text mb-4">Provider Management</h1>
+        <WorkspaceNav role="admin" current="/admin/providers"/>
+        <div className="flex justify-between items-center gap-2 mb-3"><p className="text-sm text-slate-400">Review the approval queue and manage existing provider status.</p><Button onClick={fetchProviders} disabled={loading||refreshing||updating} className="btn-secondary" data-testid="provider-approval-refresh">{refreshing?'Refreshing…':'Refresh'}</Button></div>
+        {loadError&&<p role="alert" className="text-red-300 mb-4">{loadError} {providers.length>0?'Previously loaded records may be stale; approval actions are disabled.':''} <button className="underline" onClick={fetchProviders} disabled={loading||refreshing||updating}>Retry</button></p>}
 
         {loading ? (
           <div className="text-center py-20">
             <div className="animate-spin w-12 h-12 border-4 border-violet-500 border-t-transparent rounded-full mx-auto"></div>
           </div>
-        ) : (
-          <div className="space-y-4">
-            {providers.map((provider) => (
-              <div key={provider.user_id} data-testid={`provider-${provider.user_id}`} className="glass-card p-6">
-                <div className="flex justify-between items-start mb-4">
+        ) : loadError&&!providers.length ? null : (
+          <ProviderQueue providers={providers} renderProvider={(provider)=>( 
+              <div key={provider.user_id} data-testid={`provider-${provider.user_id}`} className="glass-card p-4 md:p-6">
+                <div className="flex flex-wrap justify-between items-start gap-3 mb-4">
                   <div>
                     <h3 className="text-xl font-heading font-bold mb-1">{provider.full_name}</h3>
-                    <p className="text-slate-400 text-sm">{provider.email}</p>
+                    <p className="text-slate-400 text-sm break-all">{provider.email}</p>
                     <p className="text-slate-400 text-sm">{provider.phone}</p>
                   </div>
                   <span className={`px-3 py-1 rounded-full text-xs font-medium ${
@@ -170,7 +187,7 @@ export const AdminProviders = () => {
                     provider.status === 'rejected' ? 'bg-red-500/20 text-red-400' :
                     'bg-gray-500/20 text-gray-400'
                   }`}>
-                    {provider.status}
+                    {provider.status || 'Unknown'}
                   </span>
                 </div>
 
@@ -185,7 +202,7 @@ export const AdminProviders = () => {
                   </div>
                   <div>
                     <p className="text-slate-400">Rating</p>
-                    <p className="font-medium">{provider.rating?.toFixed(1) || 'N/A'}</p>
+                    <p className="font-medium">{typeof provider.rating==='number' ? provider.rating.toFixed(1) : 'N/A'}</p>
                   </div>
                 </div>
 
@@ -196,7 +213,8 @@ export const AdminProviders = () => {
                 {provider.status === 'pending' && (
                   <div className="flex gap-3">
                     <Button
-                      onClick={() => updateStatus(provider.user_id, 'approved')}
+                      disabled={updating||refreshing||!!loadError}
+                    onClick={() => updateStatus(provider.user_id, 'approved')}
                       data-testid={`approve-${provider.user_id}`}
                       className="btn-primary flex-1"
                     >
@@ -204,6 +222,7 @@ export const AdminProviders = () => {
                       Approve
                     </Button>
                     <Button
+                      disabled={updating||refreshing||!!loadError}
                       onClick={() => updateStatus(provider.user_id, 'rejected')}
                       data-testid={`reject-${provider.user_id}`}
                       className="bg-red-500/20 text-red-400 border border-red-500/30 hover:bg-red-500/30 flex-1 rounded-full"
@@ -216,6 +235,7 @@ export const AdminProviders = () => {
 
                 {provider.status === 'approved' && (
                   <Button
+                    disabled={updating||refreshing||!!loadError}
                     onClick={() => updateStatus(provider.user_id, 'blocked')}
                     data-testid={`block-${provider.user_id}`}
                     className="bg-red-500/20 text-red-400 border border-red-500/30 hover:bg-red-500/30 rounded-full"
@@ -226,6 +246,7 @@ export const AdminProviders = () => {
 
                 {provider.status === 'blocked' && (
                   <Button
+                    disabled={updating||refreshing||!!loadError}
                     onClick={() => updateStatus(provider.user_id, 'approved')}
                     data-testid={`unblock-${provider.user_id}`}
                     className="btn-primary"
@@ -234,9 +255,9 @@ export const AdminProviders = () => {
                   </Button>
                 )}
               </div>
-            ))}
-          </div>
+            )}/>
         )}
+        <WorkspaceCredit/>
       </div>
     </div>
   );
@@ -264,7 +285,8 @@ export const AdminUsers = () => {
   return (
     <div className="min-h-screen py-8 pb-24 md:pb-8">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <h1 className="text-4xl font-heading font-bold gradient-text mb-8">User Management</h1>
+        <h1 className="text-3xl md:text-4xl font-heading font-bold gradient-text mb-4">User Management</h1>
+        <WorkspaceNav role="admin" current="/admin/users"/>
 
         {loading ? (
           <div className="text-center py-20">
@@ -323,21 +345,49 @@ export const AdminBookings = () => {
   const [bookings,setBookings]=useState([]);
   const [error,setError]=useState('');
   const [loading,setLoading]=useState(true);
-  const refresh=async()=>{
-    try {setBookings((await axios.get(`${API}/admin/bookings`)).data);setError('');}
-    catch {setError('Unable to load booking records');}finally {setLoading(false);}
-  };
-  useEffect(()=>{refresh();const timer=setInterval(refresh,15000);return ()=>clearInterval(timer);},[]);
+  const [refreshing,setRefreshing]=useState(false);
+  const mounted=useRef(false),inFlight=useRef(null),assignmentLocks=useRef(new Set());
+  const [busyAssignmentIds,setBusyAssignmentIds]=useState(()=>new Set());
+  const refresh=useCallback(async()=>{
+    if(inFlight.current)return inFlight.current;
+    if(!mounted.current)return;
+    setRefreshing(true);
+    const task=(async()=>{
+      try {
+        const rows=(await axios.get(`${API}/admin/bookings`)).data;
+        if(!Array.isArray(rows))throw Error('Invalid records');
+        if(mounted.current){setBookings(rows);setError('');}
+      }catch{if(mounted.current)setError('Unable to load booking records.');}
+    })();
+    inFlight.current=task;
+    try{await task;}
+    finally{if(inFlight.current===task){inFlight.current=null;if(mounted.current){setLoading(false);setRefreshing(false);}}}
+  },[]);
+  const refreshAfterAssignment=useCallback(async()=>{
+    // Wait for any earlier poll, then obtain a fresh snapshot after success/conflict.
+    if(inFlight.current)await inFlight.current;
+    if(mounted.current)await refresh();
+  },[refresh]);
+  const performAssignment=useCallback(async(id,body)=>{
+    if(assignmentLocks.current.has(id))throw Error('Assignment already in progress');
+    assignmentLocks.current.add(id);if(mounted.current)setBusyAssignmentIds(new Set(assignmentLocks.current));
+    try{return (await axios.patch(`${API}/admin/bookings/${encodeURIComponent(id)}/assignment`,body)).data;}
+    finally{assignmentLocks.current.delete(id);if(mounted.current)setBusyAssignmentIds(new Set(assignmentLocks.current));}
+  },[]);
+  useEffect(()=>{mounted.current=true;refresh();const timer=setInterval(refresh,15000);return()=>{mounted.current=false;clearInterval(timer);};},[refresh]);
   return <main className="min-h-screen py-8 pb-24 max-w-7xl mx-auto px-4">
-    <h1 className="text-4xl font-heading font-bold gradient-text mb-6">Booking & payment records</h1>
-    {error&&<p role="alert" className="text-red-300">{error} <button onClick={refresh}>Retry</button></p>}
-    {loading?<p>Loading bookings…</p>:!bookings.length?<p>No bookings yet.</p>:
-      <div className="space-y-3">{bookings.map(b=><article className="glass-card p-5" data-testid="admin-booking-record" key={b.id}>
-        <h2 className="font-bold">{b.service_title} · {b.tracking_reference}</h2>
-        <p>Customer: {b.customer_name} · Provider: {b.provider_name}</p>
-        <p>Booking status: {b.status.replaceAll('_',' ')} · Payment: {b.payment_mode==='cashfree_sandbox'?'sandbox paid (no real money)':b.payment_status} {b.price != null ? '· ₹'+b.price : ''}</p>
-        <p>Scheduled: {new Date(b.scheduled_date).toLocaleString()}</p>
-      </article>)}</div>}
+    <h1 className="text-3xl md:text-4xl font-heading font-bold gradient-text mb-4">Booking & payment records</h1>
+    <WorkspaceNav role="admin" current="/admin/bookings"/>
+    <div className="flex flex-wrap gap-2 justify-between items-center mb-4"><p className="text-sm text-slate-400">Payment records are read-only. Only eligible unpaid booking enquiries with customer consent can be assigned to another partner. Payment states are recorded values, not proof of bank settlement or payout.</p><Button onClick={refresh} disabled={refreshing} data-testid="admin-booking-refresh" className="btn-secondary">{refreshing?'Refreshing…':'Refresh'}</Button></div>
+    {error&&<p role="alert" className="text-red-300 mb-4">{error} {bookings.length?'Displayed records may be stale. ':''}<button className="underline" onClick={refresh}>Retry</button></p>}
+    {loading?<p role="status">Loading bookings…</p>:error&&!bookings.length?null:<BookingQueue bookings={bookings} renderBooking={b=><article className="glass-card p-4 md:p-5 space-y-3" data-testid="admin-booking-record" key={b.id}>
+      <div className="flex flex-wrap justify-between gap-2 items-start"><div className="min-w-0"><h2 className="font-semibold break-words">{b.service_title || 'Unnamed service'}</h2><p className="text-xs text-slate-400 break-all">Reference: {b.tracking_reference || b.id}</p></div><span className="rounded-full bg-violet-950 border border-violet-800 text-xs px-3 py-1">{bookingStatusLabel(b.status)}</span></div>
+      <div className="grid sm:grid-cols-2 gap-2 text-sm"><p className="text-slate-300 break-words">Customer: {b.customer_name || 'Not available'}</p><p className="text-slate-300 break-words">Provider: {b.provider_name || 'Not available'}</p><p className="text-slate-300">Scheduled: {scheduleLabel(b.scheduled_date)}</p><p className="text-slate-300">{servicePriceLabel(b.price)}</p></div>
+      <p className="text-sm text-amber-200" data-testid="admin-booking-payment">Payment: {paymentLabel(b)}</p>
+      {b.partner_assigned_by_admin===true&&<p className="text-xs text-violet-300 font-medium">Assigned by Endless Path</p>}
+      {canAssignPartner(b)&&<PartnerAssignmentControl key={`${b.id}:${b.provider_id}:${b.assignment_version}`} booking={b} disabled={!!error||refreshing} mutationBusy={busyAssignmentIds.has(b.id)} performAssignment={performAssignment} refreshRecords={refreshAfterAssignment}/>}
+    </article>}/>}
+    <WorkspaceCredit/>
   </main>;
 };
 
@@ -353,7 +403,8 @@ export const AdminCategories = () => {
     catch{toast.error('Unable to create category');}finally{setBusy(false);}
   };
   return <main className="min-h-screen py-8 pb-24 max-w-5xl mx-auto px-4">
-    <h1 className="text-4xl font-heading font-bold gradient-text mb-6">Manage Categories</h1>
+    <h1 className="text-3xl md:text-4xl font-heading font-bold gradient-text mb-4">Manage Categories</h1>
+    <WorkspaceNav role="admin" current="/admin/categories"/>
     <form onSubmit={create} className="glass-card p-5 space-y-3 mb-5">
       <label className="block">Category name<input required value={name} onChange={e=>setName(e.target.value)} className="block w-full bg-slate-950 border border-slate-700 p-2 rounded" /></label>
       <label className="block">Description<textarea required value={description} onChange={e=>setDescription(e.target.value)} className="block w-full bg-slate-950 border border-slate-700 p-2 rounded" /></label>

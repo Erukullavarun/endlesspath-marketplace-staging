@@ -20,7 +20,8 @@ export const LoginPage = () => {
       const user = challenge ? await confirmOtp(challenge.challenge_id, otp) : await login(email, password);
       if (user.otp_required) { setChallenge(user); setPassword(''); return; }
       toast.success('Login successful!');
-      if (user.role === 'customer') navigate('/customer/dashboard');
+      if (new URLSearchParams(window.location.search).get('next') === 'account-deletion') navigate('/account-deletion');
+      else if (user.role === 'customer') navigate('/customer/dashboard');
       else if (user.role === 'provider') navigate('/provider/dashboard');
       else if (user.role === 'admin') navigate('/admin/dashboard');
     } catch (error) {

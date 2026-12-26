@@ -3,14 +3,16 @@ import axios from 'axios';
 import {API, apiErrorMessage} from '../context/AuthContext';
 import {Button} from './ui/button';
 import {toast} from 'sonner';
+import {paymentLabel} from './OperationsQueue';
 
 const labels = {pending:'Requested', accepted:'Accepted', on_the_way:'On the way', in_progress:'In progress', completed:'Completed', rejected:'Rejected', cancelled:'Cancelled'};
 export const statusLabel = value => labels[value] || value;
-export function BookingTimeline({booking, showLocation=false}) {
+export function BookingTimeline({booking, showLocation=false, showPayment=true}) {
   const events=booking.timeline || [];
   return <section className="mt-4 border-t border-slate-800 pt-3 text-sm" data-testid="booking-tracking">
     <p className="font-semibold">Tracking: {booking.tracking_reference || booking.id}</p>
-    <p>Payment: {booking.payment_mode === 'cashfree_sandbox' ? 'Sandbox paid (no real money)' : booking.payment_status === 'paid' ? 'Paid' : 'Unpaid enquiry'}{booking.price != null ? ' · ₹'+booking.price : ''}</p>
+    {booking.partner_assigned_by_admin===true&&<p className="text-xs text-violet-300 font-medium mt-1" data-testid="assigned-by-endless-path">Assigned by Endless Path</p>}
+    {showPayment && <p>Payment: {paymentLabel(booking)}{booking.price != null ? ' · ₹'+booking.price : ''}</p>}
     {booking.service_address && <p>Service address: {booking.service_address}</p>}
     <ol className="mt-2 space-y-1" aria-label="Booking timeline">
       {events.map((event,i)=><li key={i} className="text-slate-300">{statusLabel(event.status)} · {new Date(event.at).toLocaleString()}</li>)}

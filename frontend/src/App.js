@@ -4,6 +4,7 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { Navbar, MobileNav } from './components/Layout';
 import { Toaster } from './components/ui/sonner';
 import { HomePage, AboutPage } from './pages/Home';
+import { AccountDeletionPage, AdminAccountDeletionRequestsPage } from './pages/AccountDeletion';
 import { LoginPage, RegisterPage } from './pages/Auth';
 import { ServicesPage } from './pages/Services';
 import { CustomerDashboard, CustomerBookings } from './pages/Customer';
@@ -43,6 +44,8 @@ function AppContent() {
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<RegisterPage />} />
         <Route path="/services" element={<ServicesPage />} />
+        <Route path="/account-deletion" element={<AccountDeletionPage />} />
+        <Route path="/admin/account-deletion" element={<ProtectedRoute allowedRoles={['admin']}><AdminAccountDeletionRequestsPage /></ProtectedRoute>} />
         
         <Route
           path="/customer/dashboard"

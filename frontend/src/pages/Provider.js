@@ -1,29 +1,33 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import { DollarSign, Briefcase, Star, TrendingUp, Plus } from 'lucide-react';
-import { API, useAuth } from '../context/AuthContext';
+import { API, useAuth, apiErrorMessage } from '../context/AuthContext';
 import {BookingTimeline,ProviderLocation,useBookingFeed,statusLabel} from '../components/BookingTracking';
 import { toast } from 'sonner';
 import { Button } from '../components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '../components/ui/dialog';
 import { Input } from '../components/ui/input';
 import { Textarea } from '../components/ui/textarea';
+import { BookingQueue, WorkspaceNav, WorkspaceCredit, scheduleLabel, paymentLabel, servicePriceLabel } from '../components/OperationsQueue';
 
 export const ProviderDashboard = () => {
   const { user } = useAuth();
   const [earnings, setEarnings] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [earningsError,setEarningsError]=useState('');
 
   useEffect(() => {
     fetchEarnings();
   }, []);
 
   const fetchEarnings = async () => {
+    setLoading(true);setEarningsError('');
     try {
       const response = await axios.get(`${API}/provider/earnings`);
       setEarnings(response.data);
     } catch (error) {
-      console.error('Failed to fetch earnings:', error);
+      setEarningsError('Unable to load provider figures. Please retry.');
+      setEarnings(null);
     } finally {
       setLoading(false);
     }
@@ -32,7 +36,7 @@ export const ProviderDashboard = () => {
   if (user?.provider_status === 'pending') {
     return (
       <div className="min-h-screen flex items-center justify-center">
-        <div className="glass-card p-12 max-w-md text-center">
+        <div className="glass-card p-6 max-w-md w-full mx-4 text-center"><WorkspaceNav role="provider" current="/provider/dashboard"/>
           <div className="w-16 h-16 rounded-full bg-yellow-500/20 flex items-center justify-center mx-auto mb-4">
             <TrendingUp className="text-yellow-400" size={32} />
           </div>
@@ -46,7 +50,7 @@ export const ProviderDashboard = () => {
   if (user?.provider_status === 'rejected' || user?.provider_status === 'blocked') {
     return (
       <div className="min-h-screen flex items-center justify-center">
-        <div className="glass-card p-12 max-w-md text-center">
+        <div className="glass-card p-6 max-w-md w-full mx-4 text-center"><WorkspaceNav role="provider" current="/provider/dashboard"/>
           <h2 className="text-2xl font-heading font-bold mb-4 text-red-400">Account Inactive</h2>
           <p className="text-slate-400">Your provider account is not active. Please contact support for more information.</p>
         </div>
@@ -57,24 +61,27 @@ export const ProviderDashboard = () => {
   return (
     <div className="min-h-screen py-8 pb-24 md:pb-8">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <h1 className="text-4xl font-heading font-bold gradient-text mb-8">Provider Dashboard</h1>
+        <h1 className="text-3xl md:text-4xl font-heading font-bold gradient-text mb-4">Provider Dashboard</h1>
+        <WorkspaceNav role="provider" current="/provider/dashboard"/>
+        {loading&&<p role="status" className="text-slate-400 mb-3">Loading provider figures…</p>}
+        {earningsError&&<p role="alert" className="text-red-300 mb-4">{earningsError} <button onClick={fetchEarnings} className="underline">Retry</button></p>}
 
-        <div className="grid md:grid-cols-4 gap-6 mb-8">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-8">
           <div className="glass-card p-6">
             <div className="flex items-center justify-between mb-4">
               <div className="w-12 h-12 rounded-full bg-gradient-to-r from-violet-500 to-cyan-500 flex items-center justify-center">
                 <DollarSign className="text-white" size={24} />
               </div>
             </div>
-            <p className="text-3xl font-bold gradient-text">₹{earnings?.total_earnings || 0}</p>
-            <p className="text-slate-400 text-sm">Total Earnings</p>
+            <p className="text-2xl font-bold text-slate-300">—</p>
+            <p className="text-slate-400 text-sm" data-testid="provider-payout-unavailable">Payouts not connected</p>
           </div>
 
           <div className="glass-card p-6">
             <div className="w-12 h-12 rounded-full bg-gradient-to-r from-violet-500 to-cyan-500 flex items-center justify-center mb-4">
               <Briefcase className="text-white" size={24} />
             </div>
-            <p className="text-3xl font-bold gradient-text">{earnings?.completed_jobs || 0}</p>
+            <p className="text-3xl font-bold gradient-text">{earnings?.completed_jobs ?? '—'}</p>
             <p className="text-slate-400 text-sm">Completed Jobs</p>
           </div>
 
@@ -82,7 +89,7 @@ export const ProviderDashboard = () => {
             <div className="w-12 h-12 rounded-full bg-gradient-to-r from-violet-500 to-cyan-500 flex items-center justify-center mb-4">
               <Star className="text-white" size={24} />
             </div>
-            <p className="text-3xl font-bold gradient-text">{earnings?.rating?.toFixed(1) || 0}</p>
+            <p className="text-3xl font-bold gradient-text">{typeof earnings?.rating==='number' && (earnings.total_reviews??0)>0 ? earnings.rating.toFixed(1) : '—'}</p>
             <p className="text-slate-400 text-sm">Average Rating</p>
           </div>
 
@@ -90,7 +97,7 @@ export const ProviderDashboard = () => {
             <div className="w-12 h-12 rounded-full bg-gradient-to-r from-violet-500 to-cyan-500 flex items-center justify-center mb-4">
               <Star className="text-white" size={24} />
             </div>
-            <p className="text-3xl font-bold gradient-text">{earnings?.total_reviews || 0}</p>
+            <p className="text-3xl font-bold gradient-text">{earnings?.total_reviews ?? '—'}</p>
             <p className="text-slate-400 text-sm">Total Reviews</p>
           </div>
         </div>
@@ -98,15 +105,16 @@ export const ProviderDashboard = () => {
         <div className="glass-card p-8 text-center">
           <h2 className="text-2xl font-heading font-bold mb-4">Welcome to Your Dashboard</h2>
           <p className="text-slate-400 mb-6">Manage your services and respond to booking requests</p>
-          <div className="flex justify-center gap-4">
+          <div className="flex flex-wrap justify-center gap-3">
             <Button onClick={() => window.location.href = '/provider/services'} data-testid="manage-services-btn" className="btn-primary">
               Manage Services
             </Button>
             <Button onClick={() => window.location.href = '/provider/bookings'} data-testid="view-requests-btn" className="btn-secondary">
-              View Requests
+              View Requests & Schedule
             </Button>
           </div>
         </div>
+        <WorkspaceCredit/>
       </div>
     </div>
   );
@@ -173,7 +181,7 @@ export const ProviderServices = () => {
     <div className="min-h-screen py-8 pb-24 md:pb-8">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex justify-between items-center mb-8">
-          <h1 className="text-4xl font-heading font-bold gradient-text">My Services</h1>
+          <h1 className="text-3xl md:text-4xl font-heading font-bold gradient-text">My Services</h1>
           <Dialog open={createOpen} onOpenChange={open=>{setCreateOpen(open);if(!open){setEditing(null);setFormData({title:'',description:'',category_id:'',price:0,duration_minutes:60,location:'Vijayawada'});}}}>
             <DialogTrigger asChild>
               <Button data-testid="add-service-btn" className="btn-primary">
@@ -263,6 +271,7 @@ export const ProviderServices = () => {
           </Dialog>
         </div>
 
+        <WorkspaceNav role="provider" current="/provider/services"/>
         {catalogueLoading ? <div className="glass-card p-12 text-center" role="status">Loading your services…</div> :
         catalogueError ? <div role="alert" className="glass-card p-12 text-center"><p>{catalogueError}</p><Button className="btn-secondary mt-3" onClick={fetchServices}>Retry</Button></div> :
         services.length === 0 ? (
@@ -302,37 +311,37 @@ export const ProviderServices = () => {
 
 export const ProviderBookings = () => {
   const {bookings,loading,error,refresh:fetchBookings}=useBookingFeed('provider');
+  const [updating,setUpdating]=useState(false);
+  const inflight=useRef(false);
 
   const updateStatus = async (bookingId, status) => {
+    if(inflight.current || loading || error) return;
+    inflight.current=true;setUpdating(true);
     try {
       await axios.patch(`${API}/bookings/${bookingId}/status`, { status });
       toast.success('Status updated successfully!');
-      fetchBookings();
+      await fetchBookings();
     } catch (error) {
-      toast.error('Failed to update status');
-    }
+      toast.error(apiErrorMessage(error,'Unable to update booking status'));
+    }finally{inflight.current=false;setUpdating(false);}
   };
 
   return (
     <div className="min-h-screen py-8 pb-24 md:pb-8">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <h1 className="text-4xl font-heading font-bold gradient-text mb-8">Booking Requests</h1>
-        <p className="mb-4 text-slate-300" aria-live="polite">{bookings.filter(b=>b.status==='pending').length} new requests · automatically refreshes while open</p>
-        {error && <p role="alert" className="text-red-300">{error} <button onClick={fetchBookings}>Retry</button></p>}
+        <h1 className="text-3xl md:text-4xl font-heading font-bold gradient-text mb-4">Booking Requests & Schedule</h1>
+        <WorkspaceNav role="provider" current="/provider/bookings"/>
+        <div className="mb-4 flex justify-between items-center gap-2"><p className="text-sm text-slate-300">Your requested and assigned jobs. Refreshes while open.</p><Button className="btn-secondary" data-testid="provider-booking-refresh" onClick={fetchBookings} disabled={loading||updating}>Refresh</Button></div>
+        {error && <p role="alert" className="text-red-300 mb-4">{error} {bookings.length?'Loaded records may be stale; status actions are disabled.':''} <button className="underline" onClick={fetchBookings}>Retry</button></p>}
 
         {loading ? (
           <div className="text-center py-20">
             <div className="animate-spin w-12 h-12 border-4 border-violet-500 border-t-transparent rounded-full mx-auto"></div>
           </div>
-        ) : bookings.length === 0 ? (
-          <div className="glass-card p-12 text-center">
-            <p className="text-slate-400 text-lg">No booking requests yet</p>
-          </div>
-        ) : (
-          <div className="space-y-4">
-            {bookings.map((booking) => (
-              <div key={booking.id} data-testid={`booking-${booking.id}`} className="glass-card p-6">
-                <div className="flex justify-between items-start mb-4">
+        ) : error&&!bookings.length?null:(
+          <BookingQueue bookings={bookings} scope="provider" renderBooking={(booking)=>( 
+              <div key={booking.id} data-testid={`booking-${booking.id}`} className="glass-card p-4 md:p-6">
+                <div className="flex flex-wrap justify-between items-start gap-3 mb-4">
                   <div>
                     <h3 className="text-xl font-heading font-bold mb-1">{booking.service_title}</h3>
                     <p className="text-slate-400 text-sm">Customer: {booking.customer_name}</p>
@@ -343,20 +352,23 @@ export const ProviderBookings = () => {
                     booking.status === 'pending' ? 'bg-yellow-500/20 text-yellow-400' :
                     'bg-red-500/20 text-red-400'
                   }`}>
-                    {statusLabel(booking.status)}
+                    {statusLabel(booking.status) || 'Unknown booking status'}
                   </span>
                 </div>
 
                 <p className="text-slate-300 text-sm mb-4">
-                  Scheduled: {new Date(booking.scheduled_date).toLocaleString()}
+                  Scheduled: {scheduleLabel(booking.scheduled_date)}
                 </p>
                 {booking.notes && <p className="text-slate-400 text-sm mb-4">Notes: {booking.notes}</p>}
 
-                <BookingTimeline booking={booking} />
-                <ProviderLocation booking={booking} refresh={fetchBookings} />
+                <p className="text-sm text-slate-300 mb-2">{servicePriceLabel(booking.price)}</p>
+                <p className="text-sm text-amber-200" data-testid="provider-booking-payment">Payment: {paymentLabel(booking)}</p>
+                <BookingTimeline booking={booking} showPayment={false}/>
+                {!error&&<ProviderLocation booking={booking} refresh={fetchBookings} />}
                 {booking.status === 'pending' && (
                   <div className="flex gap-3">
                     <Button
+                      disabled={updating||!!error}
                       onClick={() => updateStatus(booking.id, 'accepted')}
                       data-testid={`accept-${booking.id}`}
                       className="btn-primary flex-1"
@@ -364,6 +376,7 @@ export const ProviderBookings = () => {
                       Accept
                     </Button>
                     <Button
+                      disabled={updating||!!error}
                       onClick={() => updateStatus(booking.id, 'rejected')}
                       data-testid={`reject-${booking.id}`}
                       className="btn-secondary flex-1"
@@ -374,15 +387,15 @@ export const ProviderBookings = () => {
                 )}
 
                 {['accepted','on_the_way','in_progress'].includes(booking.status) && (
-                  <Button onClick={()=>updateStatus(booking.id, {accepted:'on_the_way', on_the_way:'in_progress', in_progress:'completed'}[booking.status])}
+                  <Button disabled={updating||!!error} onClick={()=>updateStatus(booking.id, {accepted:'on_the_way', on_the_way:'in_progress', in_progress:'completed'}[booking.status])}
                     data-testid={`advance-${booking.id}`} className="btn-primary w-full mt-3">
                     {{accepted:'On the way',on_the_way:'Start service',in_progress:'Mark as completed'}[booking.status]}
                   </Button>
                 )}
               </div>
-            ))}
-          </div>
+            )}/>
         )}
+        <WorkspaceCredit/>
       </div>
     </div>
   );

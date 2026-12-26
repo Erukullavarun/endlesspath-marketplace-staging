@@ -1,41 +1,59 @@
-import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useState, useEffect, useRef } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import axios from 'axios';
-import { Search, Star, Clock, MapPin, IndianRupee } from 'lucide-react';
+import { Search, Star, Clock, MapPin, UserRound, ArrowLeft, X, SearchX } from 'lucide-react';
 import { toast } from 'sonner';
 import { API, apiErrorMessage } from '../context/AuthContext';
-import {newCashfreeCheckout} from '../lib/cashfree';
+import {newCashfreeCheckout,getCashfreeConfig,disabledCashfree} from '../lib/cashfree';
 import { useAuth } from '../context/AuthContext';
 import { Button } from '../components/ui/button';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '../components/ui/dialog';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogTrigger } from '../components/ui/dialog';
 import { Input } from '../components/ui/input';
 import { Textarea } from '../components/ui/textarea';
+import { SEARCH_LIMIT, formatServicePrice, hasServiceRating } from '../lib/catalogue';
+import './marketplace.css';
 
 export const ServicesPage = () => {
   const [services, setServices] = useState([]);
   const [categories, setCategories] = useState([]);
-  const [selectedCategory, setSelectedCategory] = useState('');
-  const [searchQuery, setSearchQuery] = useState('');
+  const [params, setParams] = useSearchParams();
+  const selectedCategory = params.get('category') || '';
+  const searchQuery = (params.get('q') || '').slice(0, SEARCH_LIMIT);
+  const [sort, setSort] = useState('default');
   const [loading, setLoading] = useState(true);
-  const { user } = useAuth();
-
   const [error, setError] = useState('');
+  const [categoryError, setCategoryError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [categoryAttempt, setCategoryAttempt] = useState(0);
+  const { user } = useAuth();
+  const updateFilter = (key, value, replace = false) => {
+    const next = new URLSearchParams(params);
+    if (value) next.set(key, value); else next.delete(key);
+    setParams(next, { replace });
+  };
+  const clearFilters = () => { setParams({}); setSort('default'); };
+
+  const [paymentConfig,setPaymentConfig]=useState(disabledCashfree);
+  useEffect(()=>{let active=true;getCashfreeConfig().then(c=>{if(active)setPaymentConfig(c);});return()=>{active=false;};},[]);
   useEffect(() => {
-    let active = true;
-    axios.get(`${API}/categories`).then(response => { if (active) setCategories(response.data); }).catch(() => {});
-    return () => { active = false; };
-  }, []);
+    const controller = new AbortController();
+    setCategoryError(false);
+    axios.get(`${API}/categories`, { signal: controller.signal }).then(response => {
+      if (!controller.signal.aborted) setCategories(Array.isArray(response.data) ? response.data : []);
+    }).catch(() => { if (!controller.signal.aborted) setCategoryError(true); });
+    return () => controller.abort();
+  }, [categoryAttempt]);
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
     setError('');
     const delay = setTimeout(async () => {
       try {
-        const params = {};
-        if (selectedCategory) params.category_id = selectedCategory;
-        if (searchQuery) params.search = searchQuery;
-        const response = await axios.get(`${API}/services`, { params, signal: controller.signal });
-        if (!controller.signal.aborted) setServices(response.data);
+        const filters = {};
+        if (selectedCategory) filters.category_id = selectedCategory;
+        if (searchQuery.trim()) filters.search = searchQuery.trim();
+        const response = await axios.get(`${API}/services`, { params: filters, signal: controller.signal });
+        if (!controller.signal.aborted) setServices(Array.isArray(response.data) ? response.data : []);
       } catch (err) {
         if (!controller.signal.aborted) setError('Unable to load services. Please check your connection and try again.');
       } finally {
@@ -43,77 +61,53 @@ export const ServicesPage = () => {
       }
     }, 180);
     return () => { clearTimeout(delay); controller.abort(); };
-  }, [selectedCategory, searchQuery]);
+  }, [selectedCategory, searchQuery, attempt]);
 
-  return (
-    <div className="min-h-screen py-8 pb-24 md:pb-8">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="mb-8">
-          <h1 className="text-4xl font-heading font-bold gradient-text mb-4">Browse Services</h1>
-          <p className="text-slate-400">Find the perfect service provider for your needs</p>
-        </div>
+  const shown = [...services];
+  const priceOrLast = service => typeof service.price === 'number' && Number.isFinite(service.price) && service.price >= 0 ? service.price : Infinity;
+  if (sort === 'price-low') shown.sort((a,b) => priceOrLast(a)-priceOrLast(b));
+  if (sort === 'price-high') shown.sort((a,b) => {
+    const x=priceOrLast(a), y=priceOrLast(b); if(x===Infinity) return y===Infinity?0:1; if(y===Infinity) return -1; return y-x;
+  });
+  if (sort === 'rating') shown.sort((a,b) => (hasServiceRating(b) ? b.rating : -1) - (hasServiceRating(a) ? a.rating : -1));
+  const activeCategory = categories.find(cat => cat.id === selectedCategory)?.name;
 
-        <div className="grid md:grid-cols-4 gap-6 mb-8">
-          <div className="md:col-span-3">
-            <div className="relative">
-              <Search className="absolute left-3 top-3 text-slate-500" size={20} />
-              <input
-                type="text"
-                data-testid="service-search-input"
-                placeholder="Search services..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full bg-slate-900 border border-slate-800 rounded-lg pl-10 pr-4 py-3 text-slate-200 focus:ring-2 focus:ring-violet-500 focus:border-transparent outline-none"
-              />
-            </div>
-          </div>
-          <div>
-            <select
-              data-testid="category-filter"
-              value={selectedCategory}
-              onChange={(e) => setSelectedCategory(e.target.value)}
-              className="w-full bg-slate-900 border border-slate-800 rounded-lg px-4 py-3 text-slate-200 focus:ring-2 focus:ring-violet-500"
-            >
-              <option value="">All Categories</option>
-              {categories.map((cat) => (
-                <option key={cat.id} value={cat.id}>{cat.name}</option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        {loading ? (
-          <div className="text-center py-20">
-            <div className="animate-spin w-12 h-12 border-4 border-violet-500 border-t-transparent rounded-full mx-auto"></div>
-            <p className="text-slate-400 mt-4">Loading services...</p>
-          </div>
-        ) : error ? (
-          <div className="glass-card p-12 text-center" role="alert">
-            <p>{error}</p>
-          </div>
-        ) : services.length === 0 ? (
-          <div className="glass-card p-12 text-center">
-            <p className="text-slate-400 text-lg">No services found. Try adjusting your filters.</p>
-          </div>
-        ) : (
-          <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {services.map((service) => (
-              <ServiceCard key={service.id} service={service} user={user} />
-            ))}
-          </div>
-        )}
-      </div>
-    </div>
-  );
+  return <main className="market-page market-catalogue"><div className="market-container">
+    <Link to="/" className="market-text-link market-back"><ArrowLeft size={16}/> Back to home</Link>
+    <div className="market-catalogue-heading"><div><p className="market-eyebrow">Explore local services</p><h1>Browse services</h1><p>Compare the listed prices, estimated durations and providers.</p></div></div>
+    <section className="market-filter-panel" aria-label="Service filters">
+      <div className="market-field"><label htmlFor="service-search">Search services</label><div className="market-search"><Search aria-hidden="true" size={19}/><input id="service-search" type="search" data-testid="service-search-input" placeholder="Search services…" value={searchQuery} maxLength={SEARCH_LIMIT} onChange={e => updateFilter('q', e.target.value, true)} /></div></div>
+      <div className="market-field"><label htmlFor="category-filter">Category</label><select id="category-filter" data-testid="category-filter" value={selectedCategory} onChange={e => updateFilter('category', e.target.value)}><option value="">All categories</option>{selectedCategory && !activeCategory && <option value={selectedCategory}>Selected category</option>}{categories.map(cat => <option key={cat.id} value={cat.id}>{cat.name}</option>)}</select></div>
+      <div className="market-field"><label htmlFor="service-sort">Sort shown services</label><select id="service-sort" value={sort} onChange={e=>setSort(e.target.value)}><option value="default">Default order</option><option value="price-low">Price: low to high</option><option value="price-high">Price: high to low</option><option value="rating">Highest rating</option></select></div>
+      {(searchQuery || selectedCategory || sort !== 'default') && <button className="market-clear" type="button" onClick={clearFilters}><X size={15}/> Clear filters</button>}
+    </section>
+    {categoryError && <div className="market-inline-alert" role="alert">Categories are temporarily unavailable. <button type="button" onClick={() => setCategoryAttempt(n=>n+1)}>Retry categories</button></div>}
+    <section className="market-results" aria-busy={loading}>
+      <div className="market-results-heading"><h2>{activeCategory || 'Service listings'}</h2>{!loading && !error && <p role="status">{shown.length} {shown.length === 1 ? 'result' : 'results'} shown</p>}</div>
+      {loading ? <div role="status" className="market-status">Loading services…</div> : error ? <div role="alert" className="market-status"><p>{error}</p><button type="button" className="market-button market-button-outline" onClick={() => setAttempt(n=>n+1)}>Try again</button></div> : shown.length === 0 ? <div className="market-status"><SearchX size={32} strokeWidth={1.6} aria-hidden="true"/><h3>No services found</h3><p>Try a different search or clear your filters.</p><button type="button" className="market-button market-button-outline" onClick={clearFilters}>Clear filters</button></div> : <div className="market-service-grid">{shown.map(service => <ServiceCard key={service.id} service={service} user={user} paymentConfig={paymentConfig}/>)}</div>}
+    </section>
+  </div></main>;
 };
 
-const ServiceCard = ({ service, user }) => {
+const ServiceCard = ({ service, user, paymentConfig }) => {
   const [bookingOpen, setBookingOpen] = useState(false);
+  const [allowPartnerReassignment,setAllowPartnerReassignment]=useState(false);
+  const bookingBusy=useRef(false);
+  const changeBookingOpen=open=>{setAllowPartnerReassignment(false);setBookingOpen(open);};
   const [scheduledDate, setScheduledDate] = useState('');
   const [notes, setNotes] = useState('');
   const [address, setAddress] = useState('');
   const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
+  const [paymentEligible,setPaymentEligible]=useState(false);
+  const [acceptPolicy,setAcceptPolicy]=useState(false);
+  useEffect(()=>{
+    let active=true;setPaymentEligible(false);setAcceptPolicy(false);
+    if(bookingOpen&&paymentConfig.mode==='production'&&paymentConfig.booking&&user?.role==='customer'){
+      axios.get(`${API}/cashfree/eligibility/${encodeURIComponent(service.id)}`).then(r=>{if(active)setPaymentEligible(r.data.allowed===true);}).catch(()=>{});
+    }
+    return()=>{active=false;};
+  },[bookingOpen,paymentConfig.mode,paymentConfig.booking,paymentConfig.policy_version,user?.id,user?.role,service.id]);
 
   const handleBooking = async () => {
     if (!user) {
@@ -132,20 +126,21 @@ const ServiceCard = ({ service, user }) => {
       return;
     }
 
-    setLoading(true);
+    if(bookingBusy.current)return;
+    bookingBusy.current=true;setLoading(true);
     try {
       await axios.post(`${API}/bookings`, {
         service_id: service.id,
         scheduled_date: new Date(scheduledDate).toISOString(),
-        notes: notes, service_address: address
+        notes: notes, service_address: address, allow_partner_reassignment: allowPartnerReassignment===true
       });
       toast.success('Booking created successfully!');
-      setBookingOpen(false);
+      changeBookingOpen(false);
       navigate('/customer/bookings');
     } catch (error) {
       toast.error(apiErrorMessage(error, 'Booking failed'));
     } finally {
-      setLoading(false);
+      bookingBusy.current=false;setLoading(false);
     }
   };
 
@@ -153,97 +148,83 @@ const ServiceCard = ({ service, user }) => {
     if(!user){navigate('/login');return;}
     if(user.role!=='customer'){toast.error('Customer access required');return;}
     if(!scheduledDate||new Date(scheduledDate)<=new Date()){toast.error('Select a future booking time');return;}
-    setLoading(true);
-    try{const result=await newCashfreeCheckout({kind:'booking',service_id:service.id,scheduled_date:new Date(scheduledDate).toISOString(),notes,service_address:address});
-      toast.info(result.status==='paid'?'Sandbox payment confirmed; booking created':result.status==='expired'?'Checkout expired. Start a new booking checkout.':'Payment pending. Check My Bookings.');
-      setBookingOpen(false);navigate('/customer/bookings');
-    }catch(e){toast.error(apiErrorMessage(e,'Sandbox checkout unavailable'));}
-    finally{setLoading(false);}
+    if(bookingBusy.current)return;
+    bookingBusy.current=true;setLoading(true);
+    try{
+      const live=paymentConfig.mode==='production';
+      if(!paymentConfig.booking||(live&&(!paymentEligible||!acceptPolicy||!address.trim()||!paymentConfig.policy_version)))throw new Error('Review the current payment terms and enter the service address first');
+      const result=await newCashfreeCheckout({kind:'booking',service_id:service.id,scheduled_date:new Date(scheduledDate).toISOString(),notes,service_address:address,...(live?{accepted_policy_version:paymentConfig.policy_version}:{})},paymentConfig.mode,user.id);
+      toast.info(result.status==='paid'?(live?'Payment confirmed; booking request created':'Sandbox payment confirmed; booking created'):result.status==='review'?'Payment verified; booking needs support review. Do not pay again.':result.status==='expired'?'Checkout expired. Check payment status before starting again.':'Payment pending. Check My Bookings.');
+      changeBookingOpen(false);navigate('/customer/bookings');
+    }catch(e){toast.error(apiErrorMessage(e,'Checkout unavailable'));}
+    finally{bookingBusy.current=false;setLoading(false);}
   };
   return (
-    <div data-testid={`service-card-${service.id}`} className="glass-card p-6 hover:neon-glow transition-all">
-      <div className="flex items-start justify-between mb-4">
-        <div>
-          <h3 className="font-heading font-bold text-lg mb-1">{service.title}</h3>
-          <p className="text-sm text-slate-400">{service.category_name}</p>
-        </div>
-        {service.rating > 0 && (
-          <div className="flex items-center gap-1 bg-violet-500/20 px-2 py-1 rounded-full">
-            <Star size={14} className="text-violet-400 fill-violet-400" />
-            <span className="text-sm font-medium">{service.rating.toFixed(1)}</span>
-          </div>
-        )}
-      </div>
-      
-      <p className="text-slate-300 text-sm mb-4 line-clamp-2">{service.description}</p>
-      
-      <div className="space-y-2 mb-4">
-        <div className="flex items-center gap-2 text-sm text-slate-400">
-          <Clock size={16} />
-          <span>{service.duration_minutes} mins</span>
-        </div>
-        <div className="flex items-center gap-2 text-sm text-slate-400">
-          <MapPin size={16} />
-          <span>{service.location}</span>
-        </div>
-        <div className="flex items-center gap-2 text-sm font-medium text-violet-400">
-          <IndianRupee size={16} />
-          <span>{service.price}</span>
-        </div>
-      </div>
-
-      <div className="pt-4 border-t border-slate-800">
-        <p className="text-xs text-slate-500 mb-3">By {service.provider_name}</p>
-        <Dialog open={bookingOpen} onOpenChange={setBookingOpen}>
+    <article data-testid={`service-card-${service.id}`} className="market-service-card">
+      <div className="market-service-top"><span className="market-service-category">{service.category_name}</span>{hasServiceRating(service) ? <span className="market-rating"><Star size={14} fill="currentColor" aria-hidden="true"/> {service.rating.toFixed(1)} <span>({service.reviews_count} {service.reviews_count === 1 ? 'review' : 'reviews'})</span></span> : <span className="market-new-rating">No ratings yet</span>}</div>
+      <h3>{service.title}</h3>
+      <p className="market-service-description">{service.description}</p>
+      <div className="market-service-details"><span><Clock size={16} aria-hidden="true"/>{Number.isFinite(service.duration_minutes)&&service.duration_minutes>0 ? `${service.duration_minutes} min` : 'Duration not listed'}</span><span><MapPin size={16} aria-hidden="true"/>{service.location || 'Location not listed'}</span><span><UserRound size={16} aria-hidden="true"/>By {service.provider_name || 'Provider not listed'}</span></div>
+      <div className="market-service-bottom"><div className="market-price"><span>Listed price</span><strong>{formatServicePrice(service.price)}</strong></div>
+        <Dialog open={bookingOpen} onOpenChange={open=>{if(!bookingBusy.current)changeBookingOpen(open);}}>
           <DialogTrigger asChild>
-            <Button data-testid={`book-service-btn-${service.id}`} className="w-full btn-primary">
+            <Button data-testid={`book-service-btn-${service.id}`} className="market-button market-button-primary">
               Book Now
             </Button>
           </DialogTrigger>
-          <DialogContent className="bg-slate-900 border-slate-800">
+          <DialogContent className="market-booking-dialog">
             <DialogHeader>
-              <DialogTitle className="text-white">Book Service</DialogTitle>
+              <DialogTitle>Book Service</DialogTitle>
+              <DialogDescription>Request {service.title} for a date and time that suits you.</DialogDescription>
             </DialogHeader>
             <div className="space-y-4 mt-4">
               <div>
-                <label className="text-slate-300 text-sm mb-2 block">Scheduled Date & Time</label>
+                <label htmlFor={`booking-date-${service.id}`} className="market-booking-label">Scheduled Date &amp; Time</label>
                 <Input
                   type="datetime-local"
+                  id={`booking-date-${service.id}`}
                   data-testid="booking-date-input"
                   value={scheduledDate}
                   onChange={(e) => setScheduledDate(e.target.value)}
-                  className="bg-slate-950 border-slate-800 text-white"
+                  className="market-dialog-input"
                 />
               </div>
               <div>
-                <label className="text-slate-300 text-sm mb-2 block">Service address (optional)</label>
-                <Input data-testid="booking-address-input" value={address} onChange={e=>setAddress(e.target.value)} maxLength={500} className="bg-slate-950 border-slate-800 text-white" />
+                <label htmlFor={`booking-address-${service.id}`} className="market-booking-label">Service address (optional)</label>
+                <Input id={`booking-address-${service.id}`} data-testid="booking-address-input" value={address} onChange={e=>setAddress(e.target.value)} maxLength={500} className="market-dialog-input" />
               </div>
-              <p className="text-sm text-slate-300">Listed price ₹{service.price}. This enquiry does not collect payment.</p>
+              <p className="market-booking-note">Listed price {formatServicePrice(service.price)}. This enquiry does not collect payment.</p>
               <div>
-                <label className="text-slate-300 text-sm mb-2 block">Notes (Optional)</label>
+                <label htmlFor={`booking-notes-${service.id}`} className="market-booking-label">Notes (optional)</label>
                 <Textarea
+                  id={`booking-notes-${service.id}`}
                   data-testid="booking-notes-input"
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
-                  className="bg-slate-950 border-slate-800 text-white"
+                  className="market-dialog-input"
                   rows="3"
                 />
               </div>
+              <div className="market-booking-note"><label className="flex items-start gap-2"><input type="checkbox" className="mt-1 shrink-0" data-testid="allow-partner-reassignment" checked={allowPartnerReassignment} disabled={loading} onChange={e=>setAllowPartnerReassignment(e.target.checked)}/><span>Allow Endless Path to assign another provider for this exact service at the same price.</span></label><p className="mt-2 text-xs">Optional, for the unpaid booking enquiry only. Leave this unchecked to request the listed provider. It does not apply to any paid checkout.</p></div>
               <Button
                 onClick={handleBooking}
                 data-testid="confirm-booking-btn"
                 disabled={loading}
-                className="w-full btn-primary"
+                className="market-button market-button-primary w-full"
               >
                 {loading ? 'Booking...' : 'Send booking enquiry'}
               </Button>
-              <Button disabled={loading||service.price<1} onClick={handlePaidBooking} className="btn-secondary w-full" data-testid="cashfree-booking-btn">Pay ₹{service.price} (sandbox)</Button>
-              <p className="text-xs text-amber-300">Test checkout only. Payment is confirmed by Cashfree before the paid booking is created.</p>
+              {paymentConfig.booking&&paymentConfig.mode==='sandbox'&&<><Button disabled={loading||service.price<1} onClick={handlePaidBooking} className="market-button market-button-outline w-full" data-testid="cashfree-booking-btn">Pay {formatServicePrice(service.price)} (sandbox)</Button><p className="market-sandbox-note">Test checkout only; no money collected.</p></>}
+              {paymentConfig.booking&&paymentConfig.mode==='production'&&paymentEligible&&<>
+                <div className="market-booking-note"><label><input type="checkbox" checked={acceptPolicy} onChange={e=>setAcceptPolicy(e.target.checked)}/> I have read the <a href={paymentConfig.terms_url} target="_blank" rel="noreferrer" className="underline">booking terms</a> and <a href={paymentConfig.refund_policy_url} target="_blank" rel="noreferrer" className="underline">refund policy</a>.</label></div>
+                <Button disabled={loading||service.price<1||!acceptPolicy||!address.trim()} onClick={handlePaidBooking} className="market-button market-button-outline w-full" data-testid="cashfree-booking-btn">Pay {formatServicePrice(service.price)} securely</Button>
+                <p className="market-booking-note">Payment is confirmed by Cashfree before a booking request is created. Provider acceptance is separate. Contact support for paid booking issues; do not pay twice.</p>
+              </>}
+              {paymentConfig.mode==='production'&&(!paymentConfig.booking||!paymentEligible)&&<p className="market-booking-note">Online payment is not enabled for this service or account. You can send an enquiry.</p>}
             </div>
           </DialogContent>
         </Dialog>
       </div>
-    </div>
+    </article>
   );
 };

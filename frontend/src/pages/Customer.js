@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import { CreditCard, Calendar, Star, Package, TrendingUp, IndianRupee } from 'lucide-react';
 import { API, useAuth, apiErrorMessage } from '../context/AuthContext';
-import {newCashfreeCheckout} from '../lib/cashfree';
+import {newCashfreeCheckout,getCashfreeConfig,disabledCashfree} from '../lib/cashfree';
 import {PendingCheckouts} from '../components/PendingCheckouts';
 import {BookingTimeline,useBookingFeed,statusLabel} from '../components/BookingTracking';
 import { toast } from 'sonner';
@@ -15,6 +15,8 @@ export const CustomerDashboard = () => {
   const [recentBookings, setRecentBookings] = useState([]);
   const [paymentBusy,setPaymentBusy]=useState(false);
   const [checkoutVersion,setCheckoutVersion]=useState(0);
+  const [paymentConfig,setPaymentConfig]=useState(disabledCashfree);
+  useEffect(()=>{let active=true;getCashfreeConfig().then(c=>{if(active)setPaymentConfig(c);});return()=>{active=false;};},[]);
 
   useEffect(() => {
     fetchSubscription();
@@ -40,8 +42,9 @@ export const CustomerDashboard = () => {
   };
 
   const initializePayment=async(plan)=>{
+    if(paymentConfig.mode!=='sandbox'||!paymentConfig.subscription)return;
     setPaymentBusy(true);
-    try {const result=await newCashfreeCheckout({kind:'subscription',plan:plan.type});
+    try {const result=await newCashfreeCheckout({kind:'subscription',plan:plan.type},'sandbox',user?.id);
       if(result.status==='paid'){toast.success('Sandbox subscription activated');await fetchSubscription();await refetchUser();}
       else toast.info(result.status==='expired'?'Checkout expired. Start a new checkout.':'Payment pending. Check your dashboard.');
     }catch(e){toast.error(apiErrorMessage(e,'Sandbox checkout unavailable'));}
@@ -53,7 +56,7 @@ export const CustomerDashboard = () => {
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <h1 className="text-4xl font-heading font-bold gradient-text mb-8">Dashboard</h1>
 
-        <p className="text-sm text-amber-300 mb-3">Sandbox payments only. No real money collected.</p>
+        <p className="text-sm text-amber-300 mb-3">{paymentConfig.mode==='sandbox'?'Sandbox payments only. No real money collected.':paymentConfig.mode==='production'?'Online checkout is available only for approved physical services; digital subscriptions are not enabled.':'Online payments are not enabled.'}</p>
         <PendingCheckouts key={checkoutVersion} onPaid={async()=>{await fetchSubscription();await fetchRecentBookings();await refetchUser();}} />
         <div className="grid md:grid-cols-3 gap-6 mb-8">
           <div className="glass-card p-6">
@@ -92,7 +95,7 @@ export const CustomerDashboard = () => {
           </div>
         </div>
 
-        {!subscription && (
+        {!subscription && paymentConfig.subscription && (
           <div className="glass-card p-8 mb-8">
             <h2 className="text-2xl font-heading font-bold mb-4">Upgrade Your Plan</h2>
             <p className="text-slate-400 mb-6">Get unlimited bookings with our subscription plans</p>

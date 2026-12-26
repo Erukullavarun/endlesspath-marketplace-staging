@@ -1,10 +1,14 @@
 import React from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Home, Search, User, Bell, Menu } from 'lucide-react';
 
+const useMarketRoute = () => ['/', '/about', '/services'].includes(useLocation().pathname);
+
 export const MobileNav = () => {
   const { user } = useAuth();
+  const isMarket = useMarketRoute();
+  const { pathname } = useLocation();
 
   const getNavItems = () => {
     if (!user) {
@@ -48,12 +52,13 @@ export const MobileNav = () => {
   const navItems = getNavItems();
 
   return (
-    <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-slate-900/90 backdrop-blur-lg border-t border-slate-800 p-4 flex justify-around items-center z-50">
+    <nav aria-label="Mobile navigation" className={`${isMarket ? 'market-mobile-nav' : 'bg-slate-900/90 border-slate-800'} md:hidden fixed bottom-0 left-0 right-0 backdrop-blur-lg border-t p-4 flex justify-around items-center z-50`}>
       {navItems.map((item) => (
         <Link
           key={item.path}
           to={item.path}
           data-testid={`mobile-nav-${item.label.toLowerCase()}`}
+          aria-current={pathname === item.path ? 'page' : undefined}
           className="flex flex-col items-center gap-1 text-slate-400 hover:text-violet-400 transition-colors"
         >
           <item.icon size={20} />
@@ -66,19 +71,19 @@ export const MobileNav = () => {
 
 export const Navbar = () => {
   const { user, logout } = useAuth();
+  const isMarket = useMarketRoute();
 
   return (
-    <header className="sticky top-0 z-50 bg-slate-950/80 backdrop-blur-md border-b border-slate-800">
+    <header className={`${isMarket ? 'market-navbar' : 'bg-slate-950/80 border-slate-800'} sticky top-0 z-50 backdrop-blur-md border-b`}>
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4">
         <div className="flex justify-between items-center">
           <Link to="/" data-testid="logo-link" className="flex items-center gap-2">
-            <div className="w-10 h-10 rounded-full bg-gradient-to-r from-violet-500 to-cyan-500 flex items-center justify-center">
-              <span className="text-white font-bold text-xl">EP</span>
-            </div>
-            <span className="text-xl font-heading font-bold gradient-text">Endless Path</span>
+            <img src={isMarket ? '/brand/endless-path-wordmark.svg' : '/brand/endless-path-wordmark-reverse.svg'} alt="Endless Path" width="172" height="44" className="max-w-[45vw] h-auto" />
           </Link>
 
-          <nav className="hidden md:flex items-center gap-6">
+          <Link to="/account-deletion" data-testid="mobile-account-deletion-link" className="md:hidden text-xs text-slate-300 underline text-right max-w-[92px]">Account deletion</Link>
+          <nav className="hidden md:flex items-center gap-4">
+            <Link to="/account-deletion" data-testid="nav-account-deletion" className="text-slate-300 hover:text-white text-sm underline whitespace-nowrap">Account deletion</Link>
             {!user ? (
               <>
                 <Link to="/" data-testid="nav-home" className="text-slate-300 hover:text-white transition-colors">Home</Link>

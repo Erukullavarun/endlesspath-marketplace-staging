@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 from bson import ObjectId
 from pymongo.errors import DuplicateKeyError
 from cashfree_sandbox import paise
+from account_deletion import ensure_no_pending_request
 import secrets
 import os
 from urllib.parse import urlsplit
@@ -19,6 +20,7 @@ class CheckoutRequest(BaseModel):
     scheduled_date: Optional[str]=None
     notes: Optional[str]=Field(default=None,max_length=2000)
     service_address: Optional[str]=Field(default=None,max_length=500)
+    accepted_policy_version: Optional[str]=Field(default=None,max_length=80)
 
 def now():return datetime.now(timezone.utc)
 def oid(v):return ObjectId(v) if ObjectId.is_valid(v) else v
@@ -26,11 +28,18 @@ def oid(v):return ObjectId(v) if ObjectId.is_valid(v) else v
 async def create_checkout(db,gateway,data,user):
     if user["role"]!="customer":raise HTTPException(403,"Customer access required")
     if not gateway.configured():raise HTTPException(503,"Cashfree sandbox is not configured")
+    # A previously-created session is still verifiable, but must not be reopened
+    # to authorize a new test payment after a deletion request.
+    await ensure_no_pending_request(db,user["sub"])
     key="ep_"+data.request_id.hex
-    payload=data.model_dump(mode="json")
+    payload=data.model_dump(mode="json",exclude={"accepted_policy_version"})
     record=await db.cashfree_orders.find_one({"_id":key,"user_id":user["sub"]})
     if record:
         if record["request"]!=payload:raise HTTPException(409,"Start a new checkout for changed details")
+        if record.get("kind")=="booking":
+            provider_id=record.get("booking",{}).get("provider_id")
+            if not provider_id:raise HTTPException(409,"Existing booking requires review")
+            await ensure_no_pending_request(db,provider_id,provider=True)
         if record.get("session"):return {"order_id":key,"payment_session_id":record["session"],"mode":"sandbox"}
     else:
         customer=await db.users.find_one({"_id":oid(user["sub"])})
@@ -39,6 +48,7 @@ async def create_checkout(db,gateway,data,user):
         if data.kind=="booking":
             svc=await db.services.find_one({"_id":oid(data.service_id or "")})
             if not svc or not svc.get("is_active",True):raise HTTPException(404,"Service unavailable")
+            await ensure_no_pending_request(db, svc["provider_id"], provider=True)
             if not await db.provider_profiles.find_one({"user_id":svc["provider_id"],"status":"approved"}):raise HTTPException(409,"Provider unavailable")
             try:
                 dt=datetime.fromisoformat((data.scheduled_date or "").replace("Z","+00:00"))
@@ -53,6 +63,8 @@ async def create_checkout(db,gateway,data,user):
         record["customer_details"]={"customer_id":user["sub"],"customer_name":customer["full_name"],"customer_email":customer["email"],"customer_phone":customer["phone"]}
         try:await db.cashfree_orders.insert_one(record)
         except DuplicateKeyError:raise HTTPException(409,"Checkout is being prepared; retry")
+    await ensure_no_pending_request(db,user["sub"])
+    if record["kind"]=="booking":await ensure_no_pending_request(db,record["booking"]["provider_id"],provider=True)
     order_payload={"order_id":key,"order_amount":record["amount_paise"]/100,"order_currency":"INR","customer_details":record["customer_details"]}
     notify=os.getenv("CASHFREE_SANDBOX_WEBHOOK_URL","")
     if notify:

@@ -8,8 +8,11 @@ import os
 import logging
 import razorpay
 import cashfree_sandbox
+import cashfree_live
 import otp_login
+import booking_assignment
 import cashfree_webhook
+import account_deletion
 from cashfree_checkout import CheckoutRequest, create_checkout, confirm_checkout
 import re
 import secrets
@@ -21,7 +24,7 @@ from typing import List, Optional
 from models import (
     UserRegister, UserLogin, UserResponse, UserRole, ProviderStatus, BookingStatus,
     ServiceCategoryCreate, ServiceCategoryResponse, ServiceCreate, ServiceResponse, ServiceVisibility,
-    BookingCreate, BookingResponse, BookingStatusUpdate, ProviderLocationUpdate, ReviewCreate, ReviewResponse,
+    BookingCreate, BookingResponse, BookingStatusUpdate, BookingAssignmentRequest, ProviderLocationUpdate, ReviewCreate, ReviewResponse,
     SubscriptionCreate, SubscriptionResponse, PaymentCreate, PaymentResponse, PaymentStatus, PaymentVerify
 )
 ROOT_DIR = Path(__file__).parent
@@ -210,7 +213,7 @@ async def create_category(
 @api_router.get("/categories", response_model=List[ServiceCategoryResponse])
 async def get_categories():
     categories = await db.categories.find({}).to_list(100)
-    approved=await db.provider_profiles.distinct("user_id",{"status":"approved"})
+    approved=await account_deletion.eligible_provider_ids(db, await db.provider_profiles.distinct("user_id",{"status":"approved"}))
     result = []
     for cat in categories:
         cat_id = str(cat["_id"])
@@ -232,6 +235,7 @@ async def create_service(
 ):
     if current_user.get("role") != UserRole.PROVIDER:
         raise HTTPException(status_code=403, detail="Provider access required")
+    await account_deletion.ensure_no_pending_request(db, current_user["sub"])
     provider = await db.provider_profiles.find_one({"user_id": current_user["sub"]})
     if not provider or provider.get("status") != ProviderStatus.APPROVED:
         raise HTTPException(status_code=403, detail="Provider not approved yet")
@@ -257,7 +261,7 @@ async def create_service(
 
 @api_router.get("/services", response_model=List[ServiceResponse])
 async def get_services(category_id: Optional[str] = None, search: Optional[str] = None):
-    approved=await db.provider_profiles.distinct("user_id",{"status":"approved"})
+    approved=await account_deletion.eligible_provider_ids(db, await db.provider_profiles.distinct("user_id",{"status":"approved"}))
     query = {"is_active":{"$ne":False},"provider_id":{"$in":approved}}
     if category_id:
         query["category_id"] = category_id
@@ -314,7 +318,7 @@ async def get_my_services(current_user: dict = Depends(get_current_user)):
     return result
 
 def booking_customer_view(b):
-    fields = {k:v for k,v in b.items() if k != "_id"}
+    fields = {k:v for k,v in b.items() if k not in ("_id", "assignment_audit", "assignment_service_snapshot", "assignment_version")} 
     location = fields.get("provider_location")
     if fields.get("status") not in ("on_the_way", "in_progress") or (location and datetime.fromisoformat(location["updated_at"]) < datetime.now(timezone.utc) - timedelta(minutes=15)):
         fields.pop("provider_location", None)
@@ -329,7 +333,7 @@ async def edit_service(service_id: str,data: ServiceCreate,user: dict=Depends(ge
     category=await db.categories.find_one({"_id":document_id(data.category_id)})
     if not category:raise HTTPException(404,"Category not found")
     query={"_id":document_id(service_id),"provider_id":user["sub"]}
-    result=await db.services.update_one(query,{"$set":{**data.model_dump(),"category_name":category["name"],"updated_at":datetime.now(timezone.utc).isoformat()}})
+    result=await db.services.update_one(query,{"$set":{**data.model_dump(),"category_name":category["name"],"updated_at":datetime.now(timezone.utc).isoformat(),"payment_review_status":"requires_review"}})
     if not result.matched_count:raise HTTPException(404,"Service not found")
     row=await db.services.find_one(query)
     return ServiceResponse(id=str(row["_id"]),**row)
@@ -338,6 +342,8 @@ async def edit_service(service_id: str,data: ServiceCreate,user: dict=Depends(ge
 async def service_visibility(service_id: str,data:ServiceVisibility,user:dict=Depends(get_current_user)):
     if user["role"]!="provider" or not await db.provider_profiles.find_one({"user_id":user["sub"],"status":"approved"}):
         raise HTTPException(403,"Approved provider access required")
+    if data.is_active:
+        await account_deletion.ensure_no_pending_request(db, user["sub"])
     result=await db.services.update_one({"_id":document_id(service_id),"provider_id":user["sub"]},{"$set":{"is_active":data.is_active}})
     if not result.matched_count:raise HTTPException(404,"Service not found")
     return {"is_active":data.is_active}
@@ -350,6 +356,7 @@ async def create_booking(
     if current_user.get("role") != UserRole.CUSTOMER:
         raise HTTPException(status_code=403, detail="Customer access required")
     
+    await account_deletion.ensure_no_pending_request(db, current_user["sub"])
     from bson import ObjectId
     try:
         user_id = ObjectId(current_user["sub"])
@@ -363,6 +370,7 @@ async def create_booking(
     service = await db.services.find_one({"_id": document_id(booking_data.service_id)})
     if not service or not service.get("is_active",True):
         raise HTTPException(status_code=404, detail="Service unavailable")
+    await account_deletion.ensure_no_pending_request(db, service["provider_id"], provider=True)
     provider = await db.provider_profiles.find_one({"user_id": service["provider_id"]})
     if not provider or provider.get("status") != ProviderStatus.APPROVED:
         raise HTTPException(status_code=409, detail="Service provider is unavailable")
@@ -374,11 +382,15 @@ async def create_booking(
             raise ValueError("past date")
     except (ValueError, TypeError):
         raise HTTPException(status_code=422, detail="Select a future booking time")
+    assignment_scope = booking_assignment.snapshot(service)
+    if booking_data.allow_partner_reassignment and assignment_scope is None:
+        raise HTTPException(409, "Service details are incomplete; choose a different service before allowing reassignment")
     has_active_subscription = await db.subscriptions.find_one({
         "user_id": current_user["sub"], "is_active": True,
         "end_date": {"$gte": datetime.now(timezone.utc).isoformat()}
     })
-    charged_credit = not bool(has_active_subscription)
+    # Until official store billing is implemented, preview subscriptions never grant production entitlement.
+    charged_credit = cashfree_live.production_context() or not bool(has_active_subscription)
     if charged_credit:
         updated = await db.users.update_one({"_id": user_id, "credits": {"$gte": 1}}, {"$inc": {"credits": -1}})
         if not updated.modified_count:
@@ -395,6 +407,10 @@ async def create_booking(
         "notes": booking_data.notes,
         "service_address": booking_data.service_address,
         "payment_status": "unpaid",
+        "allow_partner_reassignment": booking_data.allow_partner_reassignment,
+        "partner_assigned_by_admin": False,
+        "assignment_service_snapshot": assignment_scope,
+        "assignment_version": 0,
         "price": service["price"],
         "tracking_reference": "EP-" + secrets.token_hex(6).upper(),
         "timeline": [{"status": "pending", "at": datetime.now(timezone.utc).isoformat()}],
@@ -453,13 +469,21 @@ async def update_booking_status(
         raise HTTPException(status_code=403, detail="Not authorized")
     if requested not in transitions.get(current, set()):
         raise HTTPException(status_code=409, detail="Invalid booking transition")
+    if booking.get("payment_mode")=="cashfree_production" and booking.get("payment_status")=="paid" and requested in ("cancelled","rejected"):
+        raise HTTPException(409,"Paid booking requires support-managed refund review before cancellation. No refund has been issued.")
+    if role == UserRole.PROVIDER and requested == BookingStatus.ACCEPTED:
+        await booking_assignment.recheck_assigned_acceptance(db, booking)
     update_data = {"status": requested}
     if requested == BookingStatus.COMPLETED:
         update_data["completed_at"] = datetime.now(timezone.utc).isoformat()
     update = {"$set": update_data, "$push": {"timeline": {"status": requested, "at": datetime.now(timezone.utc).isoformat()}}}
     if requested in ("completed", "cancelled", "rejected"):
         update["$unset"] = {"provider_location": ""}
-    changed = await db.bookings.update_one({"_id": booking_obj_id, "status": current}, update)
+    selector = {"_id": booking_obj_id, "status": current}
+    if role == UserRole.PROVIDER:
+        selector["provider_id"] = current_user["sub"]
+        selector["assignment_version"] = booking.get("assignment_version", {"$exists": False})
+    changed = await db.bookings.update_one(selector, update)
     if not changed.modified_count:
         raise HTTPException(status_code=409, detail="Booking changed; refresh and retry")
     if requested == BookingStatus.COMPLETED:
@@ -499,7 +523,23 @@ async def admin_bookings(user: dict = Depends(get_current_user)):
     return [{"id": str(b["_id"]), "tracking_reference": b.get("tracking_reference", "EP-" + str(b["_id"])[-12:].upper()),
              "customer_name": b["customer_name"], "provider_name": b["provider_name"], "service_title": b["service_title"],
              "status": b["status"], "payment_status": b.get("payment_status", "unpaid"), "payment_mode": b.get("payment_mode"), "price": b.get("price"),
-             "scheduled_date": b["scheduled_date"]} for b in records]
+             "scheduled_date": b["scheduled_date"], "provider_id": b["provider_id"],
+             "assignment_version": b.get("assignment_version", 0),
+             "allow_partner_reassignment": b.get("allow_partner_reassignment") is True,
+             "partner_assigned_by_admin": b.get("partner_assigned_by_admin") is True,
+             "assignment_eligible": await booking_assignment.eligible_booking(db, b)} for b in records]
+
+@api_router.get("/admin/bookings/{booking_id}/assignment-options")
+async def admin_assignment_options(booking_id: str, user: dict = Depends(get_current_user)):
+    if user["role"] != "admin":
+        raise HTTPException(403, "Admin access required")
+    return await booking_assignment.list_options(db, booking_id)
+
+@api_router.patch("/admin/bookings/{booking_id}/assignment")
+async def admin_assign_partner(booking_id: str, data: BookingAssignmentRequest, user: dict = Depends(get_current_user)):
+    if user["role"] != "admin":
+        raise HTTPException(403, "Admin access required")
+    return await booking_assignment.assign(db, booking_id, data, user["sub"])
 
 @api_router.post("/reviews", response_model=ReviewResponse)
 async def create_review(
@@ -554,10 +594,13 @@ async def create_payment_order(
     payment_data: PaymentCreate,
     current_user: dict = Depends(get_current_user)
 ):
+    if cashfree_live.production_context():
+        raise HTTPException(403,"Legacy sandbox payments are disabled in production")
     if not razorpay_client:
         raise HTTPException(status_code=503, detail="Payments are not configured")
     if current_user["role"] != UserRole.CUSTOMER or payment_data.purpose != "subscription" or payment_data.amount not in PLAN_AMOUNTS.values():
         raise HTTPException(status_code=400, detail="Select a valid subscription plan")
+    await account_deletion.ensure_no_pending_request(db, current_user["sub"])
     try:
         order_data = {
             "amount": payment_data.amount,
@@ -591,6 +634,8 @@ async def create_payment_order(
 
 @api_router.post("/payments/verify")
 async def verify_payment(payment: PaymentVerify, current_user: dict = Depends(get_current_user)):
+    if cashfree_live.production_context():
+        raise HTTPException(403,"Legacy sandbox payments are disabled in production")
     if not razorpay_client:
         raise HTTPException(status_code=503, detail="Payments are not configured")
     record = await db.payments.find_one({"order_id": payment.order_id, "user_id": current_user["sub"]})
@@ -613,6 +658,8 @@ async def verify_payment(payment: PaymentVerify, current_user: dict = Depends(ge
 
 @api_router.post("/subscriptions", response_model=SubscriptionResponse)
 async def create_subscription(subscription_data: SubscriptionCreate, current_user: dict = Depends(get_current_user)):
+    if cashfree_live.production_context():
+        raise HTTPException(403,"Digital subscriptions require approved store billing")
     if current_user["role"] != UserRole.CUSTOMER:
         raise HTTPException(status_code=403, detail="Customer access required")
     expected = PLAN_AMOUNTS[subscription_data.plan_type]
@@ -643,6 +690,8 @@ async def create_subscription(subscription_data: SubscriptionCreate, current_use
 
 @api_router.get("/subscriptions/me")
 async def get_my_subscription(current_user: dict = Depends(get_current_user)):
+    if cashfree_live.production_context():
+        return None
     subscription = await db.subscriptions.find_one({"user_id": current_user["sub"], "is_active": True, "end_date": {"$gte": datetime.now(timezone.utc).isoformat()}}, sort=[("end_date", -1)])
     if subscription:
         return SubscriptionResponse(id=str(subscription["_id"]), **{k:v for k,v in subscription.items() if k!="_id"})
@@ -698,11 +747,21 @@ async def get_admin_stats(current_user: dict = Depends(get_current_user)):
     pending_approvals = await db.provider_profiles.count_documents({"status": ProviderStatus.PENDING})
     
     payments = await db.payments.find({"status": PaymentStatus.SUCCESS}).to_list(1000)
-    # All implemented gateways are sandbox only: never report their values as actual revenue.
+    # Sandbox values must stay separate. Captured live money is gross transaction value,
+    # not earned platform revenue, vendor payout, settlement or net of refunds.
     test_orders=await db.cashfree_orders.find({"status":"fulfilled"},{"amount_paise":1}).to_list(1000)
     sandbox_total=(sum(p["amount"] for p in payments)+sum(x.get("amount_paise",0) for x in test_orders))/100
     total_revenue = 0
-    
+    payment_mode = cashfree_live.configured_mode()
+    live_summary = {"gross_confirmed":0,"gross_confirmed_order_count":0,"paid_review_count":0,"payment_mismatch_count":0}
+    if payment_mode == "production":
+        try:
+            config=cashfree_live.get_config(db)
+            await cashfree_live.assert_live_database(db,config)
+        except HTTPException:
+            payment_mode = "disabled"
+        else:
+            live_summary = await cashfree_live.gross_confirmed(db)
     return {
         "total_users": total_users,
         "total_bookings": total_bookings,
@@ -710,7 +769,11 @@ async def get_admin_stats(current_user: dict = Depends(get_current_user)):
         "pending_approvals": pending_approvals,
         "total_revenue": total_revenue,
         "sandbox_payment_total":sandbox_total,
-        "payment_mode":"sandbox"
+        "payment_mode":payment_mode,
+        "production_gross_confirmed":live_summary["gross_confirmed"],
+        "production_gross_confirmed_order_count":live_summary["gross_confirmed_order_count"],
+        "production_paid_review_count":live_summary["paid_review_count"],
+        "production_payment_mismatch_count":live_summary["payment_mismatch_count"]
     }
 
 @api_router.get("/provider/earnings")
@@ -728,7 +791,8 @@ async def get_provider_earnings(current_user: dict = Depends(get_current_user)):
     reviews = await db.reviews.find({"provider_id": current_user["sub"]}).to_list(100)
     
     return {
-        "total_earnings": provider.get("total_earnings", 0),
+        "total_earnings": 0 if cashfree_live.production_context() else provider.get("total_earnings", 0),
+        "settlement_verified": False,
         "completed_jobs": completed_bookings,
         "rating": provider.get("rating", 0),
         "total_reviews": len(reviews)
@@ -738,36 +802,106 @@ async def get_provider_earnings(current_user: dict = Depends(get_current_user)):
 async def root():
     return {"message": "Endless Path API", "status": "running"}
 
+@api_router.get("/cashfree/config")
+async def cashfree_config():
+    mode=cashfree_live.configured_mode()
+    if mode=="production":
+        try:
+            config=cashfree_live.get_config(db)
+            await cashfree_live.assert_live_database(db,config)
+        except HTTPException: mode="disabled"
+    elif mode=="sandbox" and not cashfree_sandbox.configured(): mode="disabled"
+    response={"mode":mode,"booking":mode=="sandbox" or (mode=="production" and cashfree_live.new_checkouts_enabled()),"subscription":mode=="sandbox"}
+    if mode=="production":
+        response.update({"terms_url":config.terms_url,"refund_policy_url":config.refund_policy_url,"policy_version":config.policy_version,"public_origin":config.public_origin})
+    return response
+
+@api_router.get("/cashfree/eligibility/{service_id}")
+async def cashfree_eligibility(service_id: str,user: dict=Depends(get_current_user)):
+    if user["role"]!="customer" or cashfree_live.configured_mode()!="production":
+        return {"allowed":False}
+    try:
+        config=cashfree_live.get_config(db)
+        await cashfree_live.assert_live_database(db,config)
+        if not cashfree_live.new_checkouts_enabled():return {"allowed":False}
+        await cashfree_live._eligible(db,user["sub"],service_id)
+    except HTTPException:
+        return {"allowed":False}
+    return {"allowed":True}
+
+async def _live_gateway():
+    config=cashfree_live.get_config(db)
+    await cashfree_live.assert_live_database(db,config)
+    return config,cashfree_live.LiveGateway(config)
+
+def _sandbox_only():
+    if cashfree_live.configured_mode()!="sandbox":
+        raise HTTPException(503,"Sandbox payments are not available in this environment")
+
 @api_router.post("/cashfree/checkout")
-async def cashfree_start(data: CheckoutRequest, user: dict = Depends(get_current_user)):
+async def cashfree_start(data: CheckoutRequest, request: Request, user: dict = Depends(get_current_user)):
+    if cashfree_live.configured_mode()=="production":
+        config,gateway=await _live_gateway()
+        if request.headers.get("origin")!=config.public_origin:
+            raise HTTPException(403,"Start live checkout only from the verified payment website")
+        return await cashfree_live.create_checkout(db,gateway,config,data,user)
+    _sandbox_only()
     return await create_checkout(db,cashfree_sandbox,data,user)
 
 @api_router.post("/cashfree/checkout/{order_id}/confirm")
 async def cashfree_confirm(order_id: str, user: dict = Depends(get_current_user)):
+    if cashfree_live.configured_mode()=="production":
+        config,gateway=await _live_gateway()
+        return await cashfree_live.confirm_checkout(db,gateway,order_id,user["sub"])
+    _sandbox_only()
     return await confirm_checkout(db,cashfree_sandbox,order_id,user)
 
-@api_router.post("/cashfree/webhook")
-async def cashfree_callback(request: Request):
-    parts=[]
-    total=0
+async def _bounded_webhook(request):
+    parts=[]; total=0
     async for chunk in request.stream():
         total+=len(chunk)
         if total>cashfree_webhook.MAX_BODY:
             raise HTTPException(413,"Webhook too large")
         parts.append(chunk)
-    return await cashfree_webhook.handle(db,cashfree_sandbox,b"".join(parts),request.headers.get("x-webhook-signature"),request.headers.get("x-webhook-timestamp"))
+    return b"".join(parts)
+
+@api_router.post("/cashfree/webhook")
+async def cashfree_callback(request: Request):
+    _sandbox_only()
+    return await cashfree_webhook.handle(db,cashfree_sandbox,await _bounded_webhook(request),request.headers.get("x-webhook-signature"),request.headers.get("x-webhook-timestamp"))
+
+@api_router.post("/cashfree/live/webhook")
+async def cashfree_live_callback(request: Request):
+    config,gateway=await _live_gateway()
+    return await cashfree_live.webhook(db,gateway,config,await _bounded_webhook(request),request.headers.get("x-webhook-signature"),request.headers.get("x-webhook-timestamp"))
 
 @api_router.get("/cashfree/checkouts")
 async def cashfree_pending(user: dict = Depends(get_current_user)):
+    if cashfree_live.configured_mode()=="production":
+        config=cashfree_live.get_config(db)
+        await cashfree_live.assert_live_database(db,config)
+        return await cashfree_live.list_checkouts(db,user)
+    _sandbox_only()
     records=await db.cashfree_orders.find({"user_id":user["sub"],"status":"created"}).sort("created_at",-1).to_list(50)
-    return [{"order_id":r["_id"],"kind":r["kind"],"amount_paise":r["amount_paise"],"label":r.get("booking",{}).get("service_title") or r.get("plan"),"has_session":bool(r.get("session"))} for r in records]
+    available=set(await account_deletion.eligible_provider_ids(db,[r.get("booking",{}).get("provider_id") for r in records if r.get("booking",{}).get("provider_id")]))
+    can_start=not await account_deletion.pending(db,user["sub"])
+    return [{"order_id":r["_id"],"kind":r["kind"],"amount_paise":r["amount_paise"],"label":r.get("booking",{}).get("service_title") or r.get("plan"),"has_session":bool(r.get("session")),"mode":"sandbox","can_resume":bool(can_start and (r["kind"]!="booking" or r.get("booking",{}).get("provider_id") in available))} for r in records]
 
 @api_router.post("/cashfree/checkout/{order_id}/resume")
-async def cashfree_resume(order_id: str,user: dict=Depends(get_current_user)):
+async def cashfree_resume(order_id: str,request: Request,user: dict=Depends(get_current_user)):
+    if cashfree_live.configured_mode()=="production":
+        config,gateway=await _live_gateway()
+        if request.headers.get("origin")!=config.public_origin:
+            raise HTTPException(403,"Resume live checkout only from the verified payment website")
+        record=await db[cashfree_live.LIVE_COLLECTION].find_one({**cashfree_live._scope(order_id,user["sub"]),"status":"created"})
+        if not record:raise HTTPException(404,"Pending checkout not found")
+        return await cashfree_live.create_checkout(db,gateway,config,CheckoutRequest(**record["request"]),user)
+    _sandbox_only()
     record=await db.cashfree_orders.find_one({"_id":order_id,"user_id":user["sub"],"status":"created"})
     if not record:raise HTTPException(404,"Pending checkout not found")
     return await create_checkout(db,cashfree_sandbox,CheckoutRequest(**record["request"]),user)
 
+account_deletion.install(api_router, lambda: db, get_current_user, verify_password, document_id)
 app.include_router(api_router)
 
 app.add_middleware(
@@ -781,6 +915,8 @@ app.add_middleware(
 @app.on_event("startup")
 async def startup_event():
     await db.users.create_index("email", unique=True)
+    await db.account_deletion_requests.create_index([("status", 1), ("requested_at", 1)])
+    await db.account_deletion_reauth_limits.create_index("expires_at", expireAfterSeconds=0)
     if otp_login.mode() != "off":
         otp_login.signing_key()
         await otp_login.prepare_indexes(db)

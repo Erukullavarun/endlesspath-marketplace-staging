@@ -63,3 +63,20 @@ def test_mc_provider_send_failure(mc,monkeypatch):
     assert r.status_code==503
     rec=run(q.db.otp_challenges.find_one({"_id":str(q.ids["customer"])}))
     assert rec and not rec["delivered"]
+
+def test_mc_pilot_requires_verified_session_but_preserves_demo_admin(mc,monkeypatch):
+    q,requests=mc
+    monkeypatch.setenv("OTP_MODE","off")
+    old=q.token("customer")
+    admin=q.token("admin")
+    monkeypatch.setenv("OTP_MODE","sms")
+    monkeypatch.setenv("STAGING_MODE","1")
+    monkeypatch.setenv("OTP_STAGING_PILOT_EMAIL","customer@example.com")
+    monkeypatch.setenv("OTP_STAGING_ALLOWED_PHONE","+919000000000")
+    assert q.c.get("/api/auth/me",headers=h(old)).status_code==401
+    assert q.c.get("/api/auth/me",headers=h(admin)).status_code==200
+    assert len(requests)==0
+    ch=begin(q)
+    r=verify(q,ch,"123456")
+    assert r.status_code==200
+    assert q.c.get("/api/auth/me",headers=h(r.json()["access_token"])).status_code==200

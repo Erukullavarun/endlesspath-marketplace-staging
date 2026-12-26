@@ -23,3 +23,12 @@ test('sandbox payments are labelled distinctly',()=>{
  act(()=>root.render(<BookingTimeline booking={{...booking,payment_status:'paid',payment_mode:'cashfree_sandbox'}}/>));
  expect(div.textContent).toContain('Sandbox paid (no real money)');
 });
+
+test('pending and failed payments are not labelled unpaid enquiries or paid',()=>{
+ act(()=>root.render(<BookingTimeline booking={{...booking,payment_status:'failed',payment_mode:'cashfree_sandbox'}}/>));
+ expect(div.textContent).toContain('Sandbox payment failed (no real money)');
+ expect(div.textContent).not.toContain('Sandbox paid');
+ act(()=>root.render(<BookingTimeline booking={{...booking,payment_status:'pending',payment_mode:'cashfree_production'}}/>));
+ expect(div.textContent).toContain('Payment pending');
+ expect(div.textContent).not.toContain('Unpaid enquiry');
+});

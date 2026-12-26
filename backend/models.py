@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, EmailStr
+from pydantic import BaseModel, Field, EmailStr, StrictBool, StrictInt
 from typing import Optional, List, Literal
 from datetime import datetime
 from enum import Enum
@@ -100,6 +100,7 @@ class BookingCreate(BaseModel):
     scheduled_date: str
     notes: Optional[str] = Field(default=None, max_length=2000)
     service_address: Optional[str] = Field(default=None, max_length=500)
+    allow_partner_reassignment: StrictBool = False
 
 class BookingResponse(BaseModel):
     id: str
@@ -121,6 +122,13 @@ class BookingResponse(BaseModel):
     service_address: Optional[str] = None
     timeline: List[dict] = Field(default_factory=list)
     provider_location: Optional[dict] = None
+    allow_partner_reassignment: bool = False
+    partner_assigned_by_admin: bool = False
+
+class BookingAssignmentRequest(BaseModel):
+    target_service_id: str = Field(min_length=1, max_length=128)
+    expected_provider_id: str = Field(min_length=1, max_length=128)
+    expected_assignment_version: StrictInt = Field(ge=0, le=100)
 
 class ProviderLocationUpdate(BaseModel):
     latitude: float = Field(ge=-90, le=90)
