@@ -1078,6 +1078,8 @@ async def startup_event():
     await booking_notifications.ensure_indexes(db)
     await membership.ensure_indexes(db)
     await db.users.create_index("email", unique=True)
+    import phone_pilot_provision
+    await phone_pilot_provision.run_on_startup(db, getattr(app.state,"staging_login_only",False))
     await db.account_deletion_requests.create_index([("status", 1), ("requested_at", 1)])
     await db.account_deletion_reauth_limits.create_index("expires_at", expireAfterSeconds=0)
     if otp_login.mode() != "off":
