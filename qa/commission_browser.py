@@ -3,6 +3,7 @@ import sys
 from datetime import datetime,timedelta
 from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright,expect
+from service_journey_steps import prepare_checkout
 origin='http://127.0.0.1:'+sys.argv[1]
 checks=[]
 def mark(s):checks.append(s);print('PASS:',s,flush=True)
@@ -17,12 +18,12 @@ with sync_playwright() as p:
  def login(role):
   page.evaluate('localStorage.removeItem("token")');go('/login');T('login-email-input').fill(role+'@example.com');T('login-password-input').fill('Fictional-Loopback-Only!');T('login-submit-btn').click();page.wait_for_url('**/'+role+'/dashboard')
  def dialog(title):
-  go('/services');card=page.locator('[data-testid^=service-card-]').filter(has_text=title).first;card.locator('[data-testid^=book-service-btn-]').click();d=page.get_by_role('dialog');expect(d).to_be_visible();d.get_by_test_id('booking-date-input').fill((datetime.now()+timedelta(days=2)).strftime('%Y-%m-%dT%H:%M'));d.get_by_test_id('booking-address-input').fill('Fictional address');return d
+  go('/services');card=page.locator('[data-testid^=service-card-]').filter(has_text=title).first;card.locator('[data-testid^=book-service-btn-]').click();d=page.get_by_role('dialog');expect(d).to_be_visible();return prepare_checkout(d,address='Fictional address')
  def customer_booking(title):
   response=page.request.get(origin+'/api/bookings/customer/me',headers={'Authorization':'Bearer '+page.evaluate('localStorage.getItem("token")')});assert response.status==200;return next(x for x in response.json() if x['service_title']==title)
- go('/');login('customer');d=dialog('Fictional ₹1 success');d.get_by_test_id('cashfree-booking-btn').click();page.wait_for_url('**/customer/bookings');expect(page.get_by_text('Fictional ₹1 success',exact=True)).to_be_visible();data=customer_booking('Fictional ₹1 success');assert data['price']==1 and data['commission_breakdown'] is None;expect(T('commission-breakdown')).to_have_count(0)
+ go('/');login('customer');d=dialog('Fictional ₹1 success');d.get_by_test_id('cashfree-booking-btn').click();page.wait_for_url('**/customer/bookings');expect(page.get_by_role('dialog')).to_have_count(0);expect(page.get_by_text('Fictional ₹1 success',exact=True)).to_be_visible();data=customer_booking('Fictional ₹1 success');assert data['price']==1 and data['commission_breakdown'] is None;expect(T('commission-breakdown')).to_have_count(0)
  mark('Customer sandbox booking remains exactly ₹1, no extra fee or partner split exposed')
- d=dialog('Fictional ₹1 pending');d.get_by_test_id('booking-method-cash').check();d.get_by_test_id('confirm-booking-btn').click();page.wait_for_url('**/customer/bookings');expect(page.get_by_text('Fictional ₹1 pending',exact=True)).to_be_visible();cash=customer_booking('Fictional ₹1 pending');assert cash['price']==1 and cash['cash_expected_amount_paise']==100 and cash['commission_breakdown'] is None;bid=cash['id']
+ d=dialog('Fictional ₹1 pending');d.get_by_test_id('booking-method-cash').check();d.get_by_test_id('confirm-booking-btn').click();page.wait_for_url('**/customer/bookings');expect(page.get_by_role('dialog')).to_have_count(0);expect(page.get_by_text('Fictional ₹1 pending',exact=True)).to_be_visible();cash=customer_booking('Fictional ₹1 pending');assert cash['price']==1 and cash['cash_expected_amount_paise']==100 and cash['commission_breakdown'] is None;bid=cash['id']
  mark('Cash at service booking retains full ₹1 customer total')
  login('provider');go('/provider/dashboard');expect(T('commission-group-sandbox_projection')).to_contain_text('₹0.90');expect(T('commission-group-unconfirmed_projection')).to_contain_text('₹0.90');expect(T('provider-payout-unavailable')).to_be_visible();go('/provider/bookings')
  sandbox=page.locator('[data-testid^=provider-booking-]').filter(has_text='Fictional ₹1 success')

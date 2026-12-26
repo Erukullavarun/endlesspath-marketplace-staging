@@ -1,5 +1,6 @@
 """Actual compiled app to loopback mock-provider backend. No external gateway/SDK or payment."""
 from playwright.sync_api import sync_playwright,expect
+from service_journey_steps import prepare_checkout
 from urllib.parse import urlsplit
 from datetime import datetime,timedelta
 import sys
@@ -31,11 +32,9 @@ with sync_playwright() as p:
     tid('login-password-input').fill('Fictional-Loopback-Only!');tid('login-submit-btn').click();page.wait_for_url('**/'+role+'/dashboard')
  def card(name):return page.locator('[data-testid^=service-card-]').filter(has_text=name).first
  def dialog(name):
-    go('/services');c=card(name);expect(c).to_be_visible();c.locator('[data-testid^=book-service-btn-]').click();d=page.get_by_role('dialog');expect(d).to_be_visible();return d
+    go('/services');c=card(name);expect(c).to_be_visible();c.locator('[data-testid^=book-service-btn-]').click();d=page.get_by_role('dialog');expect(d).to_be_visible();return prepare_checkout(d,address='Fictional address')
  def prepare(d,input_price):
     expect(d.get_by_test_id('cashfree-booking-btn')).to_contain_text(input_price)
-    d.get_by_test_id('booking-date-input').fill((datetime.now()+timedelta(days=2)).strftime('%Y-%m-%dT%H:%M'))
-    d.get_by_test_id('booking-address-input').fill('Fictional address')
  def bookings():
     token=page.evaluate('localStorage.getItem("token")')
     return page.request.get(origin+'/api/bookings/customer/me',headers={'Authorization':'Bearer '+token}).json()

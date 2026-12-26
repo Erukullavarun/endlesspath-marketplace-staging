@@ -9,6 +9,7 @@ from pymongo.errors import DuplicateKeyError
 from account_deletion import ensure_no_pending_request
 from cash_booking import expected_amount
 import provider_access
+import commission
 
 def now():
     return datetime.now(timezone.utc)
@@ -100,16 +101,23 @@ def projection(gross, row):
         discount = gross * value // 10_000
     else:
         raise HTTPException(409, "Coupon cannot be quoted")
-    commission = gross * 1000 // 10_000
-    if discount <= 0 or discount >= gross or discount > commission:
+    share = commission.calculate(gross)
+    if share is None:
+        raise HTTPException(409,"Coupon cannot be quoted")
+    # Funding cap always conservatively floors exactly 10% of gross; the
+    # existing commission ledger rounds half-up and partner gets residual.
+    # Use the same canonical split for projections, never alter booked share.
+    funding_cap = gross * 1000 // 10_000
+    platform = share["platform_paise"]
+    if discount <= 0 or discount >= gross or discount > funding_cap:
         raise HTTPException(409, "Coupon exceeds the proposed platform-funded discount cap for this service")
     return {
         "listed_amount_paise": gross,
         "discount_paise": discount,
         "projected_customer_amount_paise": gross - discount,
-        "proposed_gross_commission_paise": commission,
-        "proposed_partner_share_paise": gross - commission,
-        "proposed_net_commission_paise": commission - discount,
+        "proposed_gross_commission_paise": platform,
+        "proposed_partner_share_paise": share["partner_paise"],
+        "proposed_net_commission_paise": platform - discount,
         "quote_only": True, "redeemable": False,
         "booking_created": False, "payment_created": False,
         "funding_policy": "platform_funded_projection_pending_approval"

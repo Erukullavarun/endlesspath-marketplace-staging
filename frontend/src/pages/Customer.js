@@ -1,7 +1,9 @@
+import { scheduleLabel } from '../components/OperationsQueue';
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import { CreditCard, Calendar, Star, Package, TrendingUp, IndianRupee } from 'lucide-react';
 import { API, useAuth, apiErrorMessage } from '../context/AuthContext';
+import {useMembership} from '../context/MembershipContext';
 import {newCashfreeCheckout,getCashfreeConfig,disabledCashfree} from '../lib/cashfree';
 import {PendingCheckouts} from '../components/PendingCheckouts';
 import {BookingTimeline,useBookingFeed,statusLabel} from '../components/BookingTracking';
@@ -16,8 +18,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 
 export const CustomerDashboard = () => {
   const { user, refetchUser } = useAuth();
-  const [membership, setMembership] = useState(null);
-  const [membershipError,setMembershipError]=useState(false);
+  const {membership,membershipError,refresh:fetchSubscription}=useMembership();
   const [bookingSnapshot, setBookingSnapshot] = useState(null);
   const [bookingsError, setBookingsError] = useState(false);
   const recentBookings = (bookingSnapshot || []).slice().sort((a,b) => String(b.created_at || '').localeCompare(String(a.created_at || ''))).slice(0,5);
@@ -28,23 +29,8 @@ export const CustomerDashboard = () => {
   useEffect(()=>{let active=true;getCashfreeConfig().then(c=>{if(active)setPaymentConfig(c);});return()=>{active=false;};},[]);
 
   useEffect(() => {
-    fetchSubscription();
     fetchRecentBookings();
-    const refreshMembership=()=>{if(document.visibilityState!=='hidden')fetchSubscription();};
-    const timer=setInterval(refreshMembership,30000);
-    document.addEventListener('visibilitychange',refreshMembership);
-    return()=>{clearInterval(timer);document.removeEventListener('visibilitychange',refreshMembership);};
   }, []);
-
-  const fetchSubscription = async () => {
-    try {
-      const response = await axios.get(`${API}/memberships`);
-      if(!Array.isArray(response.data?.plans)||!response.data.plans.length)throw new Error("Invalid membership response");
-      setMembership(response.data);setMembershipError(false);
-    } catch (error) {
-      setMembership(null);setMembershipError(true);
-    }
-  };
 
   const fetchRecentBookings = async () => {
     try {
@@ -125,7 +111,7 @@ export const CustomerDashboard = () => {
           </div>
         </div>
 
-        <section className="glass-card p-5 md:p-8 mb-8" data-testid="membership-plans" aria-label="Membership plans">
+        <section className="glass-card p-5 md:p-8 mb-8" id="membership-plans" data-testid="membership-plans" aria-label="Membership plans">
           <h2 className="text-2xl font-heading font-bold mb-2">Choose your membership</h2>
           <p className="text-sm text-slate-400 mb-5">Normal service booking and payment are available without a paid membership. Existing booking credits still apply to cash and enquiries. Paid plans are one-time, valid for six calendar months. No automatic renewal.</p>
           {membershipError?<p role="alert">Membership information unavailable. <button onClick={fetchSubscription} className="underline">Retry</button></p>:!membership?<p role="status">Loading membership options…</p>:<>
@@ -165,7 +151,7 @@ export const CustomerDashboard = () => {
                       <p className="text-sm text-slate-400">Provider: {bookingProviderLabel(booking)}</p>
                       {booking.provider_id&&partnerUnavailable(booking)&&<p className="text-amber-200 text-xs">Assigned partner currently unavailable. Contact support about this booking.</p>}
                       <p className="text-xs text-slate-500 mt-1">
-                        {new Date(booking.scheduled_date).toLocaleString()}
+                        {scheduleLabel(booking.scheduled_date)}
                       </p>
                     </div>
                     <span className={`px-3 py-1 rounded-full text-xs font-medium ${
@@ -256,7 +242,7 @@ const BookingCard = ({ booking, fetchBookings, cashDisabled }) => {
       </div>
 
       <div className="space-y-2 text-sm text-slate-300">
-        <p><Calendar className="inline mr-2" size={16} />Scheduled: {new Date(booking.scheduled_date).toLocaleString()}</p>
+        <p><Calendar className="inline mr-2" size={16} />Scheduled: {scheduleLabel(booking.scheduled_date)}</p>
         {booking.notes && <p className="text-slate-400">Notes: {booking.notes}</p>}
       </div>
 

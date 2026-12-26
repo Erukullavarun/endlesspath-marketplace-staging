@@ -19,7 +19,7 @@ beforeEach(()=>{
 afterEach(()=>{
   act(()=>root.unmount());container.remove();jest.useRealTimers();delete global.IS_REACT_ACT_ENVIRONMENT;
 });
-const render=async(key='provider:1')=>await act(async()=>{root.render(<BookingNotifications key={key} role="provider"/>);});
+const render=async(key='provider:1')=>await act(async()=>{root.render(<BookingNotifications key={key} role={key.split(":")[0]}/>);});
 const tick=async()=>await act(async()=>{jest.advanceTimersByTime(30000);});
 const btn=()=>container.querySelector('[aria-label^="Notifications,"]');
 test('baseline unread badge and fresh foreground ID alert once only',async()=>{
@@ -90,4 +90,57 @@ test('admin bell uses own inbox and opens admin bookings',async()=>{
   expect(container.querySelector('a').getAttribute('href')).toBe('/admin/bookings');
   await act(async()=>window.dispatchEvent(new Event('endlesspath:logout')));
   expect(btn().getAttribute('aria-label')).toBe('Notifications, 0 unread');
+});
+
+test('confirmed booking immediately refreshes committed inbox before the thirty-second poll and only alerts once',async()=>{
+  axios.get.mockResolvedValueOnce(data([])).mockResolvedValue(data([row('new-booking','Booking request received')]));
+  await render('customer:1');
+  expect(btn().getAttribute('aria-label')).toBe('Notifications, 0 unread');
+  await act(async()=>window.dispatchEvent(new Event('endlesspath:booking-confirmed')));
+  expect(axios.get).toHaveBeenCalledTimes(2);
+  expect(btn().getAttribute('aria-label')).toBe('Notifications, 1 unread');
+  expect(toast.info).toHaveBeenCalledTimes(1);
+  expect(toast.info).toHaveBeenCalledWith('Booking request received');
+  await act(async()=>window.dispatchEvent(new Event('endlesspath:booking-confirmed')));
+  await tick();
+  expect(toast.info).toHaveBeenCalledTimes(1);
+  await act(async()=>btn().click());
+  expect(container.textContent).toContain('Booking request received');
+});
+test('booking confirmed signal cancels stale in-flight snapshot and late response cannot erase the new unread badge',async()=>{
+  let stale;
+  axios.get.mockResolvedValueOnce(data([])).mockReturnValueOnce(new Promise(resolve=>{stale=resolve;})).mockResolvedValue(data([row('new','Booking request received')]));
+  await render('customer:1');await tick();
+  const signal=axios.get.mock.calls[1][1].signal;
+  expect(signal.aborted).toBe(false);
+  await act(async()=>window.dispatchEvent(new Event('endlesspath:booking-confirmed')));
+  expect(signal.aborted).toBe(true);
+  expect(btn().getAttribute('aria-label')).toBe('Notifications, 1 unread');
+  await act(async()=>stale(data([])));
+  expect(btn().getAttribute('aria-label')).toBe('Notifications, 1 unread');
+  expect(toast.info).toHaveBeenCalledTimes(1);
+});
+test('booking confirmation while initial baseline is pending refreshes badge but does not replay historical alerts',async()=>{
+  let initial;
+  axios.get.mockReturnValueOnce(new Promise(resolve=>{initial=resolve;})).mockResolvedValue(data([row('existing','Historical update'),row('new','Booking request received')]));
+  await render('customer:1');
+  await act(async()=>window.dispatchEvent(new Event('endlesspath:booking-confirmed')));
+  expect(btn().getAttribute('aria-label')).toBe('Notifications, 2 unread');
+  expect(toast.info).not.toHaveBeenCalled();
+  await act(async()=>initial(data([])));
+  expect(btn().getAttribute('aria-label')).toBe('Notifications, 2 unread');
+});
+test('booking signal after hidden/logout/unmount does not fetch or leak old identity',async()=>{
+  axios.get.mockResolvedValue(data([]));await render();
+  Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'});
+  const before=axios.get.mock.calls.length;
+  await act(async()=>window.dispatchEvent(new Event('endlesspath:booking-confirmed')));
+  expect(axios.get.mock.calls.length).toBe(before);
+  Object.defineProperty(document,'visibilityState',{configurable:true,value:'visible'});
+  await act(async()=>window.dispatchEvent(new Event('endlesspath:logout')));
+  await act(async()=>window.dispatchEvent(new Event('endlesspath:booking-confirmed')));
+  expect(axios.get.mock.calls.length).toBe(before);
+  await act(async()=>root.render(null));
+  await act(async()=>window.dispatchEvent(new Event('endlesspath:booking-confirmed')));
+  expect(axios.get.mock.calls.length).toBe(before);
 });

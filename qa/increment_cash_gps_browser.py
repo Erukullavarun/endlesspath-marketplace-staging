@@ -1,5 +1,6 @@
 """Cash UI -> actual isolated backend + fake Mongo, mobile browser; no external calls."""
 from playwright.sync_api import sync_playwright, expect
+from service_journey_steps import prepare_checkout
 from datetime import datetime,timedelta
 from urllib.parse import urlsplit
 import sys
@@ -23,14 +24,13 @@ with sync_playwright() as pw:
     def fit():assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth+1')
     go('/');assert page.url.endswith('/login');assert page.evaluate('navigator.geolocation.__fixture===true');expect(tid('login-submit-btn')).to_be_visible();expect(tid('register-link')).to_have_count(0);assert page.request.get(origin+'/api/services').status==401;mark('Direct login without review code, registration hidden and unauthenticated catalog blocked');login('customer');go('/services?q=pipe')
     card=page.locator('[data-testid^=service-card-]').filter(has_text='Fictional provider').first;expect(card).to_be_visible();card.locator('[data-testid^=book-service-btn-]').click()
-    dialog=page.get_by_role('dialog');expect(dialog).to_be_visible()
+    dialog=page.get_by_role('dialog');expect(dialog).to_be_visible();prepare_checkout(dialog,address='Fictional address')
     expect(tid('booking-method-enquiry')).to_be_checked();expect(tid('digital-unavailable')).to_be_visible();expect(tid('cashfree-booking-btn')).to_have_count(0)
     mark('Standard enquiry default; unconfigured card/UPI checkout remains disabled')
     tid('allow-partner-reassignment').check();tid('booking-method-cash').check()
     expect(tid('allow-partner-reassignment')).to_have_count(0);expect(tid('cash-booking-explanation')).to_contain_text('No upfront payment');expect(tid('cash-booking-explanation')).to_contain_text('no admin reassignment');fit()
     mark('Cash explicitly selects listed partner; no upfront payment and reassignment disabled')
-    tid('booking-date-input').fill((datetime.now()+timedelta(days=2)).strftime('%Y-%m-%dT%H:%M'))
-    tid('booking-address-input').fill('Fictional address');tid('confirm-booking-btn').click();page.wait_for_url('**/customer/bookings')
+    tid('confirm-booking-btn').click();page.wait_for_url('**/customer/bookings')
     cash=page.locator('[data-testid^=cash-record-]').filter(has_text='Cash at service').first;expect(cash).to_be_visible()
     bid=cash.get_attribute('data-testid').removeprefix('cash-record-')
     expect(cash).to_contain_text('Cash due after service (not paid)');expect(cash).to_contain_text('₹599.00')

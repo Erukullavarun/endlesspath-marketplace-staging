@@ -1,6 +1,8 @@
 import React from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { MembershipProvider } from './context/MembershipContext';
+import { MembershipExperience } from './components/MembershipExperience';
 import { Navbar, MobileNav } from './components/Layout';
 import { Toaster } from './components/ui/sonner';
 import { HomePage, AboutPage } from './pages/Home';
@@ -122,6 +124,7 @@ function AppContent() {
         <Route path="/admin/categories" element={<ProtectedRoute allowedRoles={['admin']}><AdminCategories /></ProtectedRoute>} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
+      <MembershipExperience />
       <MobileNav />
       <Toaster position="top-right" richColors />
     </div>
@@ -132,7 +135,7 @@ function App() {
   return (
     <BrowserRouter>
       <AuthProvider>
-        <AppContent />
+        <MembershipProvider><AppContent /></MembershipProvider>
       </AuthProvider>
     </BrowserRouter>
   );

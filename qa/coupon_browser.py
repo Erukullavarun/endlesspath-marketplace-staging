@@ -1,5 +1,6 @@
 """Compiled React, actual loopback API/mocked DB, external requests intercepted."""
 from playwright.sync_api import sync_playwright,expect
+from service_journey_steps import prepare_checkout
 from urllib.parse import urlsplit
 from datetime import datetime,timedelta
 import sys
@@ -27,7 +28,7 @@ with sync_playwright() as p:
     def dialog():
         go('/services');card=page.locator('[data-testid^=service-card-]').first
         expect(card).to_be_visible();card.locator('[data-testid^=book-service-btn-]').click()
-        expect(page.get_by_role('dialog')).to_be_visible()
+        expect(page.get_by_role('dialog')).to_be_visible();prepare_checkout(page.get_by_role('dialog'))
     login('admin','admin')
     expect(t('coupon-admin')).to_be_visible()
     t('admin-coupon-code').fill('QA5OFF')

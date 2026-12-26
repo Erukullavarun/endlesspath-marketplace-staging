@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import BookingNotifications from './BookingNotifications';
+import { MembershipBadge } from './MembershipExperience';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Home, Search, User, Bell, Menu, LogOut, ChevronDown } from 'lucide-react';
@@ -86,18 +87,22 @@ export const Navbar = () => {
             <img src="/brand/endless-path-wordmark.svg" alt="Endless Path" width="172" height="44" className="max-w-[45vw] h-auto" />
           </Link>
 
+          {user?.role==='customer'&&<MembershipBadge/>}
           {user&&['customer','provider','admin'].includes(user.role)&&<BookingNotifications key={user.role+':'+user.id} role={user.role}/>}
-          {!user?<Link to="/account-deletion" data-testid="mobile-account-deletion-link" className="lg:hidden text-xs text-slate-300 underline text-right max-w-[92px]">Account deletion</Link>:<div className="lg:hidden relative shrink-0" data-testid="mobile-account-menu" onKeyDown={event=>{if(event.key==='Escape'){setAccountOpen(false);event.currentTarget.querySelector('button')?.focus();}}}>
+          {!user?<div className="lg:hidden flex flex-col gap-1 text-xs text-right"><Link to="/privacy" data-testid="mobile-privacy-link" className="underline">Privacy</Link><Link to="/account-deletion" data-testid="mobile-account-deletion-link" className="text-xs underline">Account deletion</Link><Link to="/about" data-testid="mobile-support-link" className="underline">Support</Link></div>:<div className="lg:hidden relative shrink-0" data-testid="mobile-account-menu" onKeyDown={event=>{if(event.key==='Escape'){setAccountOpen(false);event.currentTarget.querySelector('button')?.focus();}}}>
             <button type="button" aria-label="Account options" aria-expanded={accountOpen} aria-controls="mobile-account-options" data-testid="mobile-account-toggle" onClick={()=>setAccountOpen(value=>!value)} className={`min-h-[44px] min-w-[44px] flex items-center justify-center gap-1 rounded-lg border ${isMarket?'border-slate-300 text-slate-800 bg-white':'border-slate-700 text-slate-100 bg-slate-900'}`}>
               <User size={20} aria-hidden="true"/><ChevronDown size={14} aria-hidden="true"/>
             </button>
             {accountOpen&&<div id="mobile-account-options" className="absolute right-0 top-[calc(100%+8px)] w-52 bg-slate-950 border border-slate-700 text-slate-100 rounded-lg shadow-lg p-2 z-[85]">
               <div className="px-2 py-2 mb-1 text-xs text-slate-400 truncate border-b border-slate-700">{user.full_name}</div>
+              <Link to="/privacy" data-testid="mobile-privacy-link" onClick={()=>setAccountOpen(false)} className="min-h-[44px] flex items-center px-2 text-sm rounded hover:bg-slate-800 focus:bg-slate-800">Privacy policy</Link>
+              <Link to="/about" data-testid="mobile-support-link" onClick={()=>setAccountOpen(false)} className="min-h-[44px] flex items-center px-2 text-sm rounded hover:bg-slate-800 focus:bg-slate-800">About &amp; support</Link>
               <Link to="/account-deletion" data-testid="mobile-account-deletion-link" onClick={()=>setAccountOpen(false)} className="min-h-[44px] flex items-center px-2 text-sm rounded hover:bg-slate-800 focus:bg-slate-800">Account deletion</Link>
               <button type="button" data-testid="mobile-logout-btn" onClick={()=>{setAccountOpen(false);logout();navigate('/login',{replace:true});}} className="min-h-[44px] w-full flex items-center gap-2 px-2 text-sm rounded hover:bg-slate-800 focus:bg-slate-800"><LogOut size={16} aria-hidden="true"/>Sign out</button>
             </div>}
           </div>}
           <nav className="hidden lg:flex items-center gap-4">
+            <Link to="/privacy" data-testid="nav-privacy" className="text-slate-300 hover:text-white text-sm underline whitespace-nowrap">Privacy</Link>
             <Link to="/account-deletion" data-testid="nav-account-deletion" className="text-slate-300 hover:text-white text-sm underline whitespace-nowrap">Account deletion</Link>
             {!user ? (
               <>
@@ -111,6 +116,7 @@ export const Navbar = () => {
               <>
                 {user.role === 'customer' && (
                   <>
+                    <Link to="/about" data-testid="nav-customer-support" className="text-slate-300 hover:text-white transition-colors">Support</Link>
                     <Link to="/services" data-testid="nav-services" className="text-slate-300 hover:text-white transition-colors">Services</Link>
                     <Link to="/customer/bookings" data-testid="nav-bookings" className="text-slate-300 hover:text-white transition-colors">My Bookings</Link>
                     <Link to="/customer/dashboard" data-testid="nav-dashboard" className="text-slate-300 hover:text-white transition-colors">Dashboard</Link>

@@ -5,6 +5,7 @@ from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from datetime import datetime, timezone, timedelta
 from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright,expect
+from service_journey_steps import prepare_checkout
 expect.set_options(timeout=15000)
 ROOT=Path(__file__).resolve().parents[1];BUILD=ROOT/'frontend/build'
 assert (BUILD/'index.html').is_file(), 'Compile first'
@@ -64,18 +65,17 @@ def make_context(browser,role,width=390):
     ctx.route('**/*',routing(role));return ctx
 
 def booking_dialog(page):
-    page.goto(BASE+'/services');page.get_by_test_id('book-service-btn-svc1').click();dialog=page.get_by_role('dialog');expect(dialog).to_be_visible();return dialog
+    page.goto(BASE+'/services');page.get_by_test_id('book-service-btn-svc1').click();dialog=page.get_by_role('dialog');expect(dialog).to_be_visible();return prepare_checkout(dialog,slot='2035-01-05T10:00')
 
-def date(dialog):dialog.get_by_test_id('booking-date-input').fill('2035-01-05T10:00')
 
 try:
     with sync_playwright() as p:
         browser=p.chromium.launch(executable_path=os.getenv('QA_CHROMIUM','/tmp/chromium'),headless=True,args=['--no-sandbox','--disable-dev-shm-usage','--disable-background-networking','--disable-gpu'])
         customer=make_context(browser,'customer');page=customer.new_page();dialog=booking_dialog(page)
-        checkbox=dialog.get_by_test_id('allow-partner-reassignment');expect(checkbox).not_to_be_checked();nooverflow(page);checkbox.check();dialog.get_by_role('button',name='Close').click();page.get_by_test_id('book-service-btn-svc1').click();dialog=page.get_by_role('dialog');expect(dialog.get_by_test_id('allow-partner-reassignment')).not_to_be_checked();checked('Customer mobile enquiry opt-in is explicit unchecked and resets on dialog reopen')
-        date(dialog);dialog.get_by_test_id('confirm-booking-btn').click();page.wait_for_url('**/customer/bookings');assert len(unpaid_payloads)==1 and unpaid_payloads[0]['allow_partner_reassignment'] is False;checked('Unpaid default keeps the selected provider via strict false boolean')
-        dialog=booking_dialog(page);date(dialog);dialog.get_by_test_id('allow-partner-reassignment').check();dialog.get_by_test_id('confirm-booking-btn').click();page.wait_for_url('**/customer/bookings');assert unpaid_payloads[-1]['allow_partner_reassignment'] is True;checked('Explicit unpaid customer opt-in sends strict true boolean only to booking POST')
-        dialog=booking_dialog(page);date(dialog);dialog.get_by_test_id('allow-partner-reassignment').check();dialog.get_by_test_id('cashfree-booking-btn').click();page.wait_for_url('**/customer/bookings');assert len(checkout_payloads)==1 and 'allow_partner_reassignment' not in checkout_payloads[0];checked('Mock sandbox checkout from a checked dialog does not receive reassignment field; no real SDK/payment')
+        checkbox=dialog.get_by_test_id('allow-partner-reassignment');expect(checkbox).not_to_be_checked();nooverflow(page);checkbox.check();dialog.get_by_role('button',name='Close').click();page.get_by_test_id('book-service-btn-svc1').click();dialog=prepare_checkout(page.get_by_role('dialog'),slot='2035-01-05T10:00');expect(dialog.get_by_test_id('allow-partner-reassignment')).not_to_be_checked();checked('Customer mobile enquiry opt-in is explicit unchecked and resets on dialog reopen')
+        dialog.get_by_test_id('confirm-booking-btn').click();page.wait_for_url('**/customer/bookings');assert len(unpaid_payloads)==1 and unpaid_payloads[0]['allow_partner_reassignment'] is False;checked('Unpaid default keeps the selected provider via strict false boolean')
+        dialog=booking_dialog(page);dialog.get_by_test_id('allow-partner-reassignment').check();dialog.get_by_test_id('confirm-booking-btn').click();page.wait_for_url('**/customer/bookings');assert unpaid_payloads[-1]['allow_partner_reassignment'] is True;checked('Explicit unpaid customer opt-in sends strict true boolean only to booking POST')
+        dialog=booking_dialog(page);dialog.get_by_test_id('allow-partner-reassignment').check();dialog.get_by_test_id('cashfree-booking-btn').click();page.wait_for_url('**/customer/bookings');assert len(checkout_payloads)==1 and 'allow_partner_reassignment' not in checkout_payloads[0];checked('Mock sandbox checkout from a checked dialog does not receive reassignment field; no real SDK/payment')
         admin=make_context(browser,'admin');ap=admin.new_page();ap.goto(BASE+'/admin/bookings');expect(ap.get_by_test_id('assignment-open-b1')).to_be_visible();expect(ap.get_by_test_id('assignment-open-paid')).to_have_count(0);expect(ap.get_by_test_id('assignment-open-no-consent')).to_have_count(0);nooverflow(ap);checked('Only eligible consented unpaid admin record exposes assignment action')
         ap.get_by_test_id('assignment-open-b1').click();expect(ap.get_by_test_id('assignment-submit-b1')).to_be_disabled();ap.get_by_test_id('assignment-option-b1').select_option('svc2');expect(ap.get_by_test_id('assignment-submit-b1')).to_be_disabled();expect(ap.get_by_text('I confirm assigning Fictional Alternate Provider',exact=False)).to_be_visible();nooverflow(ap);assert not patches;checked('Admin selects actual backend option and requires specific same-price confirmation')
         before_reads=len(reads);ap.get_by_test_id('assignment-confirm-b1').check();ap.get_by_test_id('assignment-submit-b1').click();expect(ap.get_by_test_id('assignment-error-b1')).to_contain_text('changed or is no longer eligible');expect(ap.get_by_test_id('assignment-submit-b1')).to_have_count(0);ap.wait_for_timeout(150);assert len(reads)>before_reads and len(patches)==1;checked('Synthetic PATCH 409 refreshes list, clears stale options and does not auto-retry')

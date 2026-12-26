@@ -177,8 +177,19 @@ async def finish_verified(db,record):
     stamp=datetime.fromisoformat(record["test_verified_at"])
     if record["kind"]=="booking":
         target=db.bookings
+        # A verified amount cannot finalize a malformed or mismatched local
+        # order snapshot. Hold the verified payment for manual review.
+        try:
+            valid_price=paise(record["booking"].get("price"))==record["amount_paise"]
+        except HTTPException:
+            valid_price=False
+        if not valid_price or record["booking"].get("customer_id")!=record["user_id"]:
+            await coll.update_one({**scope,"status":"fulfilling"},{"$set":{"status":"paid_pending_review"}})
+            return result(record,"review")
         payload={**record["booking"],"status":"pending","created_at":stamp.isoformat(),"completed_at":None,"payment_status":"paid","payment_mode":"cashfree_sandbox","payment_order_id":key,"timeline":[{"status":"pending","at":stamp.isoformat()}]}
-        link={"payment_order_id":key,"payment_mode":"cashfree_sandbox","customer_id":record["user_id"]}
+        link={"payment_order_id":key,"payment_mode":"cashfree_sandbox","customer_id":record["user_id"],
+              "provider_id":record["booking"]["provider_id"],"service_id":record["booking"]["service_id"],
+              "price":record["booking"]["price"],"payment_status":"paid"}
     else:
         target=db.subscriptions
         plan=record["plan"]

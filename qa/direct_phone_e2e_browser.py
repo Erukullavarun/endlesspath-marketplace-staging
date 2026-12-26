@@ -1,6 +1,7 @@
 """Actual compiled frontend -> loopback FastAPI -> mocked DB/Message Central.
 Never a real SMS, payment, or location proof. Only fictional seeded accounts."""
 from playwright.sync_api import sync_playwright,expect
+from service_journey_steps import prepare_checkout
 from urllib.parse import urlsplit
 from datetime import datetime,timedelta
 import sys,os
@@ -62,8 +63,9 @@ with sync_playwright() as p:
  page.goto(base+'/services?q=cleaning')
  card=page.locator('[data-testid^=service-card-]').filter(has_text='Fictional service partner').first
  expect(card).to_be_visible();card.locator('[data-testid^=book-service-btn-]').click()
+ prepare_checkout(page.get_by_role('dialog'),address='Fictional service address')
  expect(T('booking-method-enquiry')).to_be_checked();expect(T('digital-unavailable')).to_be_visible()
- T('booking-date-input').fill((datetime.now()+timedelta(days=2)).strftime('%Y-%m-%dT%H:%M'));T('booking-address-input').fill('Fictional service address');T('confirm-booking-btn').click();page.wait_for_url('**/customer/bookings')
+ T('confirm-booking-btn').click();page.wait_for_url('**/customer/bookings')
  bookings=get('/api/bookings/customer/me',token).json();assert len(bookings)==1
  bid=bookings[0]['id']
  mark('OTP-authenticated customer creates actual unpaid fictional booking through service UI')

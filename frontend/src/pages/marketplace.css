@@ -147,3 +147,68 @@
 .market-hero-clean img{display:block;width:100%;max-width:360px;height:auto;}
 @media(max-width:899px){.market-hero-clean img{max-width:190px;}.market-hero-clean{margin-top:0}.market-hero h1{font-size:clamp(1.9rem,7vw,2.5rem);}}
 @media(max-width:650px){.market-hero-clean{display:none}.market-hero{gap:8px}.market-category-grid{grid-template-columns:repeat(2,minmax(0,1fr));}}
+
+/* A single-service cart; checkout remains a distinct review step. */
+.market-journey-dialog .journey-header{text-align:left;padding-right:25px;overflow-wrap:anywhere;}
+.market-journey-dialog .journey-header h2{font-size:1.25rem;line-height:1.25;color:#173c31;outline:none;}
+.journey-steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;border-bottom:1px solid #dce4dd;padding:9px 0 14px;list-style:none;margin:0;}
+.journey-steps li{display:flex;align-items:center;gap:5px;color:#65766b;font-size:.73rem;font-weight:600;min-width:0;overflow-wrap:anywhere;}
+.journey-steps li span{width:20px;height:20px;display:grid;place-items:center;background:#edf1ed;color:#526b5e;border-radius:50%;flex-shrink:0;}
+.journey-steps .journey-step-active{color:#075c50;}
+.journey-steps .journey-step-active span{background:#075c50;color:#fff;}
+.journey-steps [aria-current=step]{font-weight:750;}
+.journey-body{display:grid;gap:14px;min-width:0;}
+.journey-photo{margin:0;overflow:hidden;border:1px solid #dde5d9;border-radius:12px;background:#f1f5f0;}
+.journey-photo img{display:block;width:100%;height:auto;aspect-ratio:3/2;object-fit:cover;}
+.journey-photo figcaption{font-size:.72rem;color:#526b5e;padding:7px 10px;background:#f5f8f4;line-height:1.35;}
+.journey-detail-header,.journey-cart-item{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;min-width:0;}
+.journey-detail-header>div,.journey-cart-item>div{min-width:0;}
+.journey-price-label{font-size:.75rem;color:#526b5e;margin-top:10px;}
+.journey-price{display:block;font-size:1.8rem;line-height:1.15;font-weight:750;color:#173c31;overflow-wrap:anywhere;}
+.journey-duration{display:flex;align-items:center;gap:5px;color:#526b5e;font-size:.8rem;text-align:right;flex-shrink:0;max-width:36%;}
+.journey-info-card,.journey-cart-item{background:#f7f9f6;border:1px solid #dce6dc;border-radius:11px;padding:13px;min-width:0;display:grid;gap:8px;color:#23392f;}
+.journey-cart-item{display:flex;align-items:center;}
+.journey-cart-item strong{color:#075c50;font-size:1.05rem;text-align:right;overflow-wrap:anywhere;max-width:36%;}
+.journey-info-card h3{font-size:.96rem;font-weight:700;display:flex;align-items:center;gap:6px;}
+.journey-info-card p{font-size:.86rem;line-height:1.45;display:flex;align-items:flex-start;gap:6px;}
+.journey-info-card svg{flex-shrink:0;color:#4e7464;}
+.journey-wrap{overflow-wrap:anywhere;white-space:pre-wrap;min-width:0;}
+.journey-subtle,.journey-info-card p.journey-subtle{font-size:.78rem;color:#526b5e;line-height:1.5;}
+.journey-kicker{font-size:.71rem;color:#075c50;font-weight:700;letter-spacing:.07em;text-transform:uppercase;}
+.journey-actions{display:grid;grid-template-columns:minmax(0,.7fr) minmax(0,1.3fr);gap:8px;min-width:0;}
+.journey-actions .market-button{padding:10px 8px;min-width:0;}
+.journey-checkout-title{display:flex;align-items:center;justify-content:space-between;gap:8px;}
+.journey-checkout-title .market-button{font-size:.78rem;min-height:44px;padding:8px;flex-shrink:0;}
+.journey-summary{display:grid;gap:9px;font-size:.83rem;}
+.journey-summary>div{display:grid;grid-template-columns:minmax(0,.75fr) minmax(0,1.25fr);gap:8px;}
+.journey-summary dt{color:#526b5e;line-height:1.45;}
+.journey-summary dd{overflow-wrap:anywhere;white-space:pre-wrap;text-align:right;font-weight:600;line-height:1.45;min-width:0;}
+.journey-summary-total{border-top:1px solid #d5e2d7;padding-top:9px;}
+.journey-summary-total dd{color:#075c50;font-size:1rem;}
+@media(max-width:359px){.market-journey-dialog{padding:17px!important;}.journey-actions{grid-template-columns:1fr;}.journey-steps li{font-size:.68rem;gap:4px;}}
+
+/* Keep the next step discoverable while longer service text or an address scrolls. */
+.journey-action-footer{position:sticky;bottom:0;z-index:2;background:#fff;padding-top:8px;box-shadow:0 -10px 12px -12px #314b3a66;}
+
+/* A clear, mobile-first payment choice; hosted gateway methods stay informational. */
+.payment-method-fieldset{border:0;margin:0;padding:0;display:grid;gap:10px;min-width:0;color:#31483c;}
+.payment-method-fieldset legend{font-size:1.05rem;font-weight:750;color:#173c31;margin-bottom:10px;}
+.payment-method-fieldset>p{font-size:.79rem;line-height:1.45;margin:0;}
+.payment-method-row{display:grid;grid-template-columns:22px 23px minmax(0,1fr) auto;align-items:center;gap:9px;padding:14px 12px;border:1px solid #cbd8cf;border-radius:12px;background:white;cursor:pointer;min-width:0;transition:background .15s,border-color .15s;}
+.payment-method-row.is-selected{background:#e9f5ef;border:2px solid #075c50;padding:13px 11px;box-shadow:0 0 0 1px #075c5014;}
+.payment-method-row:focus-within{outline:2px solid #0d7d68;outline-offset:2px;}
+.payment-method-row:has(input:disabled){cursor:not-allowed;opacity:.65;}
+.payment-method-row input{accent-color:#075c50;width:19px;height:19px;margin:0;}
+.payment-method-row svg,.online-payment-row svg{color:#075c50;flex-shrink:0;}
+.payment-method-copy{min-width:0;display:grid;gap:3px;overflow-wrap:anywhere;}
+.payment-method-copy strong{font-size:.9rem;color:#173c31;line-height:1.24;}
+.payment-method-copy small{font-size:.72rem;line-height:1.35;color:#587064;}
+.payment-method-amount{font-size:.78rem;color:#075c50;font-weight:750;max-width:68px;overflow-wrap:anywhere;text-align:right;}
+.online-payment-panel{border-top:1px solid #d5e2d7;padding-top:16px;display:grid;gap:11px;color:#526b5e;font-size:.8rem;line-height:1.45;}
+.online-payment-panel h3{color:#173c31;}
+.online-payment-list{display:grid;gap:8px;list-style:none;padding:0;margin:0;}
+.online-payment-row{display:grid;grid-template-columns:24px minmax(0,1fr) auto;align-items:center;gap:10px;padding:12px;border:1px solid #d3ded7;border-radius:12px;min-width:0;background:#f6faf7;}
+.online-payment-row.is-unavailable{background:#f3f5f2;border-color:#e0e5df;}
+.online-payment-row.is-unavailable svg,.online-payment-row.is-unavailable strong{color:#5a6c60;}
+.payment-unavailable-mark{font-size:1rem;color:#67776a;}
+@media(max-width:359px){.payment-method-row{grid-template-columns:20px minmax(0,1fr) auto;gap:7px;}.payment-method-row svg{display:none;}}

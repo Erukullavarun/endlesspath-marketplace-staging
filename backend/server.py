@@ -665,9 +665,10 @@ async def stop_location(booking_id: str, user: dict = Depends(get_current_user))
     return {"status": "stopped"}
 
 @api_router.get("/admin/bookings")
-async def admin_bookings(user: dict = Depends(get_current_user)):
+async def admin_bookings(response: Response,user: dict = Depends(get_current_user)):
     if user["role"] != "admin":
         raise HTTPException(403, "Admin access required")
+    response.headers["Cache-Control"]="no-store, private"
     records = await db.bookings.find({}).sort("created_at", -1).to_list(100)
     return [{"id": str(b["_id"]), "tracking_reference": b.get("tracking_reference", "EP-" + str(b["_id"])[-12:].upper()),
              "customer_name": b["customer_name"], "provider_name": b.get("provider_name"), "service_title": b["service_title"],
@@ -675,7 +676,7 @@ async def admin_bookings(user: dict = Depends(get_current_user)):
              "status": b["status"], "payment_status": b.get("payment_status", "unpaid"), "payment_mode": b.get("payment_mode"), "price": b.get("price"),
              "cash_expected_amount_paise": b.get("cash_expected_amount_paise"),
              "commission_breakdown": commission.breakdown(b),
-             "scheduled_date": b["scheduled_date"], "provider_id": b.get("provider_id"),
+             "scheduled_date": b["scheduled_date"], "service_address":b.get("service_address"), "provider_id": b.get("provider_id"),
              "assignment_version": b.get("assignment_version", 0),
              "allow_partner_reassignment": b.get("allow_partner_reassignment") is True,
              "partner_assigned_by_admin": b.get("partner_assigned_by_admin") is True,

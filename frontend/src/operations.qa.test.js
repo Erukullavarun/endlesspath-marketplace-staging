@@ -122,3 +122,16 @@ test('role-specific workspace navigation surfaces supported routes only',async()
  expect(div.querySelector('[aria-current="page"]').getAttribute('href')).toBe('/provider/bookings');
  expect(Array.from(div.querySelectorAll('a')).map(x=>x.getAttribute('href'))).toEqual(['/provider/dashboard','/provider/bookings','/provider/services']);
 });
+
+test('authorized admin record renders exact submitted multiline service address and IST slot; missing address stays unknown',async()=>{
+ const exact='Flat 12, lane 7\nOpposite park';
+ axios.get.mockResolvedValue({data:[job('address','pending','2035-01-05T05:00:00Z',{service_address:exact}),job('missing','pending','2035-01-05T05:00:00Z')]});
+ await render(<AdminBookings/>);
+ const rows=Array.from(div.querySelectorAll('[data-testid="admin-booking-record"]'));
+ const withAddress=rows.find(r=>r.textContent.includes('Fictional Service address'));
+ const missing=rows.find(r=>r.textContent.includes('Fictional Service missing'));
+ expect(withAddress.querySelector('[data-testid="admin-booking-address"] span').textContent).toBe(exact);
+ expect(withAddress.querySelector('[data-testid="admin-booking-slot"]').textContent).toContain('10:30');
+ expect(withAddress.querySelector('[data-testid="admin-booking-slot"]').textContent).toContain('IST');
+ expect(missing.querySelector('[data-testid="admin-booking-address"]').textContent).toContain('Not provided');
+});

@@ -56,16 +56,26 @@ export default function BookingNotifications({role}) {
       if(document.visibilityState==='hidden')abortCurrent();
       else reload();
     };
+    // The booking screen emits this only after the server confirms a committed
+    // booking. Do not trust event payloads or create a local inbox item. Replace
+    // an earlier in-flight snapshot that may predate the committed booking.
+    const bookingConfirmed=()=>{
+      if(!active.current||document.visibilityState==='hidden')return;
+      abortCurrent();
+      reload();
+    };
     const logout=()=>{
       deactivate();snapshot.current=null;
       setRows([]);setUnread(0);setOpen(false);setError('');
     };
     document.addEventListener('visibilitychange',visibility);
     window.addEventListener('endlesspath:logout',logout);
+    window.addEventListener('endlesspath:booking-confirmed',bookingConfirmed);
     return()=>{
       deactivate();clearInterval(timer);
       document.removeEventListener('visibilitychange',visibility);
       window.removeEventListener('endlesspath:logout',logout);
+      window.removeEventListener('endlesspath:booking-confirmed',bookingConfirmed);
     };
   },[reload]);
   async function markRead(id){

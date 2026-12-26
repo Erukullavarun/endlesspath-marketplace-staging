@@ -16,7 +16,7 @@ export function BookingTimeline({booking, showLocation=false, showPayment=true, 
     <p className="font-semibold">Tracking: {booking.tracking_reference || booking.id}</p>
     {booking.partner_assigned_by_admin===true&&<p className="text-xs text-violet-300 font-medium mt-1" data-testid="assigned-by-endless-path">Assigned by Endless Path</p>}
     {showPayment && <p>Payment: {paymentLabel(booking)}{booking.price != null ? ' · ₹'+booking.price : ''}</p>}
-    {booking.service_address && <p>Service address: {booking.service_address}</p>}
+    {booking.service_address && <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">Service address: {booking.service_address}</p>}
     <ol className="mt-2 space-y-1" aria-label="Booking timeline">
       {events.map((event,i)=><li key={i} className="text-slate-300">{statusLabel(event.status)} · {new Date(event.at).toLocaleString()}</li>)}
     </ol>

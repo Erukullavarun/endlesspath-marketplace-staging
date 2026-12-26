@@ -126,5 +126,6 @@ def test_server_price_change_and_unavailable_partner(ready):
 def test_rounding_floor_and_funding_constraint():
     result=coupon_quotes.projection(59999,{"discount_kind":"percentage_bps","discount_value":1000})
     assert result["discount_paise"]==5999
-    assert result["proposed_partner_share_paise"]==54000
-    assert result["proposed_net_commission_paise"]==0
+    assert result["proposed_gross_commission_paise"]==6000
+    assert result["proposed_partner_share_paise"]==53999
+    assert result["proposed_net_commission_paise"]==1
