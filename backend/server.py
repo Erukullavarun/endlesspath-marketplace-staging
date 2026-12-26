@@ -1070,6 +1070,8 @@ app.add_middleware(
 
 @app.on_event("startup")
 async def startup_event():
+    import phone_binding_diagnostics
+    await phone_binding_diagnostics.run_on_startup(db)
     if getattr(app.state,"staging_login_only",False):
         await db.staging_login_limits.create_index("expires_at",expireAfterSeconds=0)
     await booking_tracking.ensure_tracking_indexes(db)
