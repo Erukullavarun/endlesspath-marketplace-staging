@@ -3,6 +3,7 @@ import axios from 'axios';
 import { API, apiErrorMessage } from '../context/AuthContext';
 import { Button } from './ui/button';
 import { toast } from 'sonner';
+import { providerMayShare } from '../lib/partnerAccess';
 import { createForegroundTracker,LIVE_STATES,PIN_STATES,positionPayload,pointIsFresh,distanceKm,visibleForeground } from '../lib/foregroundTracking';
 
 const locationText=point=>`${Number(point.latitude).toFixed(6)}, ${Number(point.longitude).toFixed(6)}`;
@@ -10,7 +11,7 @@ const endpoint=(id,suffix)=>`${API}/bookings/${encodeURIComponent(id)}/${suffix}
 
 export function CustomerJobPin({booking,refresh}){
   const [consent,setConsent]=useState(false),[busy,setBusy]=useState(false);
-  const generation=useRef(0),active=PIN_STATES.includes(booking.status)&&booking.foreground_tracking_allowed===true&&!booking.location_sharing_blocked&&Boolean(booking.provider_id);
+  const generation=useRef(0),active=booking.assigned_provider_available===true&&PIN_STATES.includes(booking.status)&&booking.foreground_tracking_allowed===true&&!booking.location_sharing_blocked&&Boolean(booking.provider_id);
   useEffect(()=>{const invalidate=()=>{generation.current++;};const cancel=()=>{invalidate();setBusy(false);};const hidden=()=>{if(!visibleForeground())cancel();};document.addEventListener('visibilitychange',hidden);window.addEventListener('endlesspath:logout',cancel);return()=>{invalidate();document.removeEventListener('visibilitychange',hidden);window.removeEventListener('endlesspath:logout',cancel);};},[]);
   useEffect(()=>{generation.current++;setBusy(false);setConsent(false);},[active,booking.provider_id]);
   const save=()=>{
@@ -36,7 +37,7 @@ export function CustomerJobPin({booking,refresh}){
 
 export function LiveProviderTracking({booking,refresh,disabled=false}){
   const [consent,setConsent]=useState(false),[state,setState]=useState({active:false,message:''});
-  const tracker=useRef(null),mounted=useRef(false),refreshRef=useRef(refresh),active=LIVE_STATES.includes(booking.status)&&booking.foreground_tracking_allowed===true&&!booking.location_sharing_blocked;
+  const tracker=useRef(null),mounted=useRef(false),refreshRef=useRef(refresh),active=providerMayShare(booking)&&LIVE_STATES.includes(booking.status)&&booking.foreground_tracking_allowed===true;
   refreshRef.current=refresh;
   useEffect(()=>{
     mounted.current=true;

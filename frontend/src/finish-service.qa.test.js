@@ -7,10 +7,10 @@ import {FinishServiceGesture,finishDragProgress,finishDragReached} from './compo
 import {ProviderBookings} from './pages/Provider';
 jest.mock('axios',()=>({__esModule:true,default:{get:jest.fn(),patch:jest.fn(),put:jest.fn(),delete:jest.fn()}}));
 jest.mock('sonner',()=>({toast:{success:jest.fn(),error:jest.fn(),info:jest.fn()}}));
-jest.mock('./context/AuthContext',()=>({API:'/api',useAuth:()=>({user:{role:'provider'}}),apiErrorMessage:(e,f)=>e?.response?.data?.detail||f}));
+jest.mock('./context/AuthContext',()=>({API:'/api',useAuth:()=>({user:{role:'provider',id:'mock-provider',provider_status:'approved'}}),apiErrorMessage:(e,f)=>e?.response?.data?.detail||f}));
 jest.mock('./components/ui/button',()=>({Button:({children,...p})=><button {...p}>{children}</button>}));
 jest.mock('./components/ui/input',()=>({Input:p=><input {...p}/> }));jest.mock('./components/ui/textarea',()=>({Textarea:p=><textarea {...p}/> }));jest.mock('./components/ui/dialog',()=>({Dialog:({children})=><div>{children}</div>,DialogTrigger:({children})=><div>{children}</div>,DialogContent:()=>null,DialogHeader:({children})=><div>{children}</div>,DialogTitle:({children})=><h2>{children}</h2>}));
-const booking={id:'mock',status:'in_progress',service_title:'Fictional Test Service',customer_name:'Fictional Customer',scheduled_date:'2035-01-02T10:00:00Z',tracking_reference:'EP-FINISH-QA',payment_status:'unpaid',price:500,timeline:[]};
+const booking={id:'mock',provider_id:'mock-provider',provider_work_allowed:true,provider_access_restricted:false,status:'in_progress',service_title:'Fictional Test Service',customer_name:'Fictional Customer',scheduled_date:'2035-01-02T10:00:00Z',tracking_reference:'EP-FINISH-QA',payment_status:'unpaid',price:500,timeline:[]};
 let div,root;
 beforeEach(()=>{global.IS_REACT_ACT_ENVIRONMENT=true;div=document.createElement('div');document.body.appendChild(div);root=createRoot(div);jest.clearAllMocks();axios.get.mockReset();axios.patch.mockReset();});
 afterEach(async()=>{await act(async()=>root.unmount());div.remove();});

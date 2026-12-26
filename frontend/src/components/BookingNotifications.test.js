@@ -1,0 +1,81 @@
+import React from 'react';
+import {act} from 'react';
+import {createRoot} from 'react-dom/client';
+import axios from 'axios';
+import {toast} from 'sonner';
+import BookingNotifications from './BookingNotifications';
+jest.mock('axios',()=>({get:jest.fn(),post:jest.fn()}));
+jest.mock('sonner',()=>({toast:{info:jest.fn()}}));
+jest.mock('../context/AuthContext',()=>({API:'/api'}));
+const row=(id,message,read=false)=>({id,message,read,at:'2026-12-26T00:00:00Z'});
+const data=(items)=>({data:{items,unread_count:items.filter(x=>!x.read).length}});
+let container,root;
+beforeEach(()=>{
+  global.IS_REACT_ACT_ENVIRONMENT=true;
+  jest.useFakeTimers();jest.clearAllMocks();
+  Object.defineProperty(document,'visibilityState',{configurable:true,value:'visible'});
+  container=document.createElement('div');document.body.appendChild(container);root=createRoot(container);
+});
+afterEach(()=>{
+  act(()=>root.unmount());container.remove();jest.useRealTimers();delete global.IS_REACT_ACT_ENVIRONMENT;
+});
+const render=async(key='provider:1')=>await act(async()=>{root.render(<BookingNotifications key={key} role="provider"/>);});
+const tick=async()=>await act(async()=>{jest.advanceTimersByTime(30000);});
+const btn=()=>container.querySelector('[aria-label^="Notifications,"]');
+test('baseline unread badge and fresh foreground ID alert once only',async()=>{
+  axios.get.mockResolvedValueOnce(data([row('a','New order assigned to you')])).mockResolvedValue(data([row('b','New order assigned to you'),row('a','New order assigned to you')]));
+  await render();
+  expect(btn().getAttribute('aria-label')).toBe('Notifications, 1 unread');
+  expect(toast.info).not.toHaveBeenCalled();
+  await tick();expect(toast.info).toHaveBeenCalledTimes(1);
+  expect(btn().getAttribute('aria-label')).toBe('Notifications, 2 unread');
+  await tick();expect(toast.info).toHaveBeenCalledTimes(1);
+});
+test('marks own notification read through API and refreshes badge',async()=>{
+  axios.get.mockResolvedValue(data([row('a','New order assigned to you')]));
+  await render();
+  await act(async()=>btn().click());
+  const mark=[...container.querySelectorAll('button')].find(b=>b.textContent==='Mark read');
+  axios.post.mockResolvedValue({data:{read:true}});axios.get.mockResolvedValue(data([row('a','New order assigned to you',true)]));
+  await act(async()=>mark.click());
+  expect(axios.post).toHaveBeenCalledWith('/api/notifications/a/read');
+  expect(btn().getAttribute('aria-label')).toBe('Notifications, 0 unread');
+});
+test('identity change clears prior inbox, unmount stops polling',async()=>{
+  axios.get.mockResolvedValue(data([row('a','Old user order')]));
+  await render();await act(async()=>btn().click());
+  expect(container.textContent).toContain('Old user order');
+  axios.get.mockResolvedValue(data([row('b','New user order')]));
+  await render('provider:2');await act(async()=>btn().click());
+  expect(container.textContent).not.toContain('Old user order');
+  expect(container.textContent).toContain('New user order');
+  await act(async()=>root.render(null));const calls=axios.get.mock.calls.length;
+  await tick();expect(axios.get.mock.calls.length).toBe(calls);
+});
+test('hidden tab does not poll and error removes stale counts',async()=>{
+  axios.get.mockResolvedValue(data([row('a','New order assigned to you')]));
+  await render();const calls=axios.get.mock.calls.length;
+  Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'});
+  await tick();expect(axios.get.mock.calls.length).toBe(calls);
+  Object.defineProperty(document,'visibilityState',{configurable:true,value:'visible'});
+  axios.get.mockRejectedValue(new Error('offline'));
+  await tick();expect(btn().getAttribute('aria-label')).toBe('Notifications, 0 unread');
+  await act(async()=>btn().click());expect(container.textContent).toContain('Notifications unavailable');
+});
+test('disappearing then reappearing observed ID does not alert again',async()=>{
+  axios.get.mockResolvedValueOnce(data([])).mockResolvedValueOnce(data([row('a','New order assigned to you')])).mockResolvedValueOnce(data([])).mockResolvedValue(data([row('a','New order assigned to you')]));
+  await render();await tick();await tick();await tick();
+  expect(toast.info).toHaveBeenCalledTimes(1);
+});
+
+test('logout event immediately invalidates in-flight response and stops polling',async()=>{
+  let respond;
+  axios.get.mockReturnValueOnce(new Promise(resolve=>{respond=resolve;}));
+  await render();
+  await act(async()=>window.dispatchEvent(new Event('endlesspath:logout')));
+  await act(async()=>respond(data([row('late','Late old-user order')])));
+  expect(btn().getAttribute('aria-label')).toBe('Notifications, 0 unread');
+  expect(toast.info).not.toHaveBeenCalled();
+  const calls=axios.get.mock.calls.length;
+  await tick();expect(axios.get.mock.calls.length).toBe(calls);
+});

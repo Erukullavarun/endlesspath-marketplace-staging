@@ -38,6 +38,8 @@ async def ensure_no_pending_request(db, account_id, *, provider=False):
         raise HTTPException(409, message)
 
 async def eligible_provider_ids(db, approved):
+    from provider_access import eligible_ids
+    approved=await eligible_ids(db, approved)
     if not approved:
         return []
     unavailable = set(await db.account_deletion_requests.distinct("_id", {"status": PENDING, "_id": {"$in": approved}}))

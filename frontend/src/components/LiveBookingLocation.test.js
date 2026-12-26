@@ -6,7 +6,7 @@ jest.mock('axios');
 jest.mock('./ui/button',()=>({Button:({children,...props})=><button {...props}>{children}</button>}));
 jest.mock('sonner',()=>({toast:{success:jest.fn(),error:jest.fn()}}));
 let div,root,ok,error,geo;
-const booking={id:'fictional',status:'on_the_way',provider_id:'fictional-provider',foreground_tracking_allowed:true};
+const booking={id:'fictional',status:'on_the_way',provider_id:'fictional-provider',foreground_tracking_allowed:true,provider_work_allowed:true,provider_access_restricted:false,assigned_provider_available:true};
 const sample=()=>({coords:{latitude:0.123456,longitude:0.654321,accuracy:10},timestamp:Date.now()});
 const button=name=>[...div.querySelectorAll('button')].find(b=>b.textContent===name);
 beforeEach(()=>{global.IS_REACT_ACT_ENVIRONMENT=true;jest.resetAllMocks();div=document.createElement('div');document.body.appendChild(div);root=createRoot(div);geo={getCurrentPosition:jest.fn((success,failure)=>{ok=success;error=failure;})};Object.defineProperty(navigator,'geolocation',{value:geo,configurable:true});Object.defineProperty(document,'visibilityState',{value:'visible',configurable:true});axios.post.mockResolvedValue({data:{session_id:'fictional-session',expires_at:new Date(Date.now()+1800000).toISOString()}});axios.put.mockResolvedValue({data:{status:'shared'}});axios.delete.mockResolvedValue({data:{status:'stopped'}});});

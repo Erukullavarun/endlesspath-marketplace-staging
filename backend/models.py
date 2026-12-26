@@ -126,6 +126,9 @@ class BookingResponse(BaseModel):
     provider_location: Optional[dict] = None
     foreground_tracking_allowed: bool = False
     location_sharing_blocked: bool = False
+    provider_work_allowed: Optional[bool] = None
+    provider_access_restricted: bool = False
+    assigned_provider_available: Optional[bool] = None
     customer_job_pin: Optional[dict] = None
     provider_live_location: Optional[dict] = None
     allow_partner_reassignment: bool = False

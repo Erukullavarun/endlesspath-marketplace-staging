@@ -4,6 +4,7 @@ Latest point lives separately from durable booking records and expires via Mongo
 from datetime import datetime, timezone, timedelta
 import math
 import os
+import provider_access
 import secrets
 from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -27,10 +28,10 @@ def require_enabled():
 
 async def location_blocked(db,booking):
     ids=[str(booking.get("customer_id","")),str(booking.get("provider_id",""))]
-    return bool(await db.account_deletion_requests.find_one({"_id":{"$in":ids},"status":"requested"},{"_id":1}))
+    return (not await provider_access.active_approved(db,booking.get("provider_id")) or bool(await db.account_deletion_requests.find_one({"_id":{"$in":ids},"status":"requested"},{"_id":1})))
 
 async def require_location_allowed(db,booking):
-    if await location_blocked(db,booking):raise HTTPException(409,"Location sharing paused during account review")
+    if await location_blocked(db,booking):raise HTTPException(409,"Location sharing paused during partner or account review")
 
 async def revoke_account(db,account_id):
     # Do not read coordinates. Revoke all related ephemeral tracking and durable legacy points.
@@ -105,8 +106,7 @@ def create_router(get_db, current_user, document_id):
         if booking.get("provider_id") != data.expected_provider_id:
             raise HTTPException(409,"Assigned provider changed; refresh before consenting to share the pin")
         await require_location_allowed(db,booking)
-        if not await db.provider_profiles.find_one({"user_id":data.expected_provider_id,"status":"approved"},{"_id":1}):
-            raise HTTPException(409,"Assigned approved partner is unavailable")
+        await provider_access.require_active_approved(db,data.expected_provider_id,customer_context=True)
         query.update({"provider_id":data.expected_provider_id,"assignment_version":booking.get("assignment_version",{"$exists":False}),"location_consent_epoch":booking.get("location_consent_epoch",{"$exists":False})})
         # Explicitly selected job pin, not continuous customer tracking; expires no later than 30 days.
         scheduled=parse_stamp(booking.get('scheduled_date')) or now
@@ -131,7 +131,7 @@ def create_router(get_db, current_user, document_id):
     @router.post('/bookings/{booking_id}/live-location/start')
     async def start(booking_id:str,data:LiveStart,response:Response,user:dict=Depends(current_user)):
         private(response);owner(user,'provider');require_enabled();db=get_db();bid=document_id(booking_id);now=now_utc()
-        if not await db.provider_profiles.find_one({'user_id':user['sub'],'status':'approved'}):raise HTTPException(403,'Approved provider access required')
+        await provider_access.require_active_approved(db,user['sub'])
         session_id=secrets.token_urlsafe(32);expiry=now+timedelta(minutes=SESSION_MINUTES)
         session={'id':session_id,'expires_at':stamp(expiry),'started_at':stamp(now),'last_sent':None}
         assigned={'_id':bid,'provider_id':user['sub'],'status':{'$in':list(ACTIVE_LIVE)}}
@@ -139,6 +139,7 @@ def create_router(get_db, current_user, document_id):
         if not booking:raise HTTPException(404,'Active assigned booking not found')
         await require_location_allowed(db,booking)
         assigned["location_consent_epoch"]=booking.get("location_consent_epoch",{"$exists":False})
+        assigned["provider_work_epoch"]=booking.get("provider_work_epoch",{"$exists":False})
         # Also rate-limit session starts across manual stop/restart cycles.
         result=await db.bookings.update_one({**assigned,'$or':[{'tracking_last_started_at':None},{'tracking_last_started_at':{'$lte':stamp(now-timedelta(seconds=MIN_SAMPLE_SECONDS))}}]}, {'$set':{'provider_live_session':session,'tracking_last_started_at':stamp(now)},'$unset':{'provider_location':''}})
         if not result.matched_count:
@@ -154,7 +155,7 @@ def create_router(get_db, current_user, document_id):
     @router.put('/bookings/{booking_id}/live-location')
     async def update(booking_id:str,data:LivePoint,response:Response,user:dict=Depends(current_user)):
         private(response);owner(user,'provider');require_enabled();db=get_db();bid=document_id(booking_id);now=now_utc();now_s=stamp(now)
-        if not await db.provider_profiles.find_one({'user_id':user['sub'],'status':'approved'}):raise HTTPException(403,'Approved provider access required')
+        await provider_access.require_active_approved(db,user['sub'])
         session_query={'_id':bid,'provider_id':user['sub'],'status':{'$in':list(ACTIVE_LIVE)},'provider_live_session.id':data.session_id,'provider_live_session.expires_at':{'$gt':now_s}}
         booking=await db.bookings.find_one(session_query)
         if not booking:raise HTTPException(404,'Active tracking session unavailable')
@@ -162,6 +163,7 @@ def create_router(get_db, current_user, document_id):
         expiry=min(now+timedelta(seconds=POINT_SECONDS),parse_stamp(booking['provider_live_session']['expires_at']))
         point=point_fields(data,now,expiry)
         # Atomic throttle and session/status check. Session-keyed point prevents old callbacks overwriting a new session.
+        session_query["provider_work_epoch"]=booking.get("provider_work_epoch",{"$exists":False})
         throttle={**session_query,'$or':[{'tracking_last_sample_at':None},{'tracking_last_sample_at':{'$lte':stamp(now-timedelta(seconds=MIN_SAMPLE_SECONDS))}}]}
         changed=await db.bookings.update_one(throttle,{'$set':{'provider_live_session.last_sent':now_s,'tracking_last_sample_at':now_s}})
         if not changed.matched_count:
@@ -215,7 +217,7 @@ async def tracking_view(db,booking,role):
     if status in ACTIVE_LIVE and sent and now-timedelta(minutes=15)<=sent<=now:
         view["provider_location"]=approximate
     if not enabled():return view
-    provider_approved=bool(await db.provider_profiles.find_one({"user_id":current["provider_id"],"status":"approved"},{"_id":1}))
+    provider_approved=await provider_access.active_approved(db,current["provider_id"])
     if (role=='customer' and status in PIN_ACTIVE) or (role=='provider' and status in PIN_PROVIDER_VISIBLE and provider_approved):
         pin=await db.booking_job_pins.find_one({'_id':current['_id'],owner_key:current[owner_key],'provider_id':current['provider_id'],'assignment_version':current.get('assignment_version',0),'location_consent_epoch':current.get('location_consent_epoch',0),'expires_at':{'$gt':now}})
         authoritative=await db.bookings.find_one({**owned,"provider_id":current["provider_id"],"assignment_version":current.get("assignment_version",{"$exists":False}),"location_consent_epoch":current.get("location_consent_epoch",{"$exists":False}),"status":status})

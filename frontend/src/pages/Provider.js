@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { Input } from '../components/ui/input';
 import { Textarea } from '../components/ui/textarea';
 import { BookingQueue, WorkspaceNav, WorkspaceCredit, scheduleLabel, paymentLabel, servicePriceLabel } from '../components/OperationsQueue';
+import { approvedPartner, ownsProviderBooking, providerMayWork, providerMayTransition, providerHistoryRow } from '../lib/partnerAccess';
 import { FinishServiceGesture } from '../components/FinishServiceGesture';
 
 export const ProviderDashboard = () => {
@@ -49,12 +50,12 @@ export const ProviderDashboard = () => {
     );
   }
 
-  if (user?.provider_status === 'rejected' || user?.provider_status === 'blocked') {
+  if (!approvedPartner(user)) {
     return (
       <div className="min-h-screen flex items-center justify-center">
         <div className="glass-card p-6 max-w-md w-full mx-4 text-center"><WorkspaceNav role="provider" current="/provider/dashboard"/>
           <h2 className="text-2xl font-heading font-bold mb-4 text-red-400">Account Inactive</h2>
-          <p className="text-slate-400">Your provider account is not active. Please contact support for more information.</p>
+          <p className="text-slate-400">Work actions are unavailable. Contact support to review your account, or view your booking history.</p>
         </div>
       </div>
     );
@@ -123,6 +124,8 @@ export const ProviderDashboard = () => {
 };
 
 export const ProviderServices = () => {
+  const {user}=useAuth();
+  const canEdit=approvedPartner(user);
   const [services, setServices] = useState([]);
   const [categories, setCategories] = useState([]);
   const [catalogueLoading,setCatalogueLoading]=useState(true);
@@ -166,6 +169,7 @@ export const ProviderServices = () => {
 
   const handleCreate = async (e) => {
     e.preventDefault();
+    if(!canEdit)return;
     try {
       if (editing) await axios.put(`${API}/services/${editing}`, formData);
       else await axios.post(`${API}/services`, formData);
@@ -184,7 +188,7 @@ export const ProviderServices = () => {
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex justify-between items-center mb-8">
           <h1 className="text-3xl md:text-4xl font-heading font-bold gradient-text">My Services</h1>
-          <Dialog open={createOpen} onOpenChange={open=>{setCreateOpen(open);if(!open){setEditing(null);setFormData({title:'',description:'',category_id:'',price:0,duration_minutes:60,location:'Vijayawada'});}}}>
+          {canEdit&&<Dialog open={createOpen&&canEdit} onOpenChange={open=>{if(!canEdit)return;setCreateOpen(open);if(!open){setEditing(null);setFormData({title:'',description:'',category_id:'',price:0,duration_minutes:60,location:'Vijayawada'});}}}>
             <DialogTrigger asChild>
               <Button data-testid="add-service-btn" className="btn-primary">
                 <Plus className="mr-2" size={20} /> Add Service
@@ -270,15 +274,16 @@ export const ProviderServices = () => {
                 </Button>
               </form>
             </DialogContent>
-          </Dialog>
+          </Dialog>}
         </div>
 
         <WorkspaceNav role="provider" current="/provider/services"/>
+        {!canEdit&&<p role="status" className="text-amber-200 mb-4">Your services are read-only. Contact support to review your partner approval.</p>}
         {catalogueLoading ? <div className="glass-card p-12 text-center" role="status">Loading your services…</div> :
         catalogueError ? <div role="alert" className="glass-card p-12 text-center"><p>{catalogueError}</p><Button className="btn-secondary mt-3" onClick={fetchServices}>Retry</Button></div> :
         services.length === 0 ? (
           <div className="glass-card p-12 text-center">
-            <p className="text-slate-400 text-lg">No services yet. Create your first service!</p>
+            <p className="text-slate-400 text-lg">{canEdit?'No services yet. Create your first service!':'No services to display.'}</p>
           </div>
         ) : (
           <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -298,10 +303,10 @@ export const ProviderServices = () => {
                   )}
                 </div>
                 <p className="text-xs text-slate-400 mt-3">{service.is_active===false?'Paused':'Published'}</p>
-                <div className="flex gap-2 mt-3">
-                  <Button className="btn-secondary" onClick={()=>{setEditing(service.id);setFormData({title:service.title,description:service.description,category_id:service.category_id,price:service.price,duration_minutes:service.duration_minutes,location:service.location});setCreateOpen(true);}}>Edit</Button>
-                  <Button className="btn-secondary" onClick={async()=>{try{await axios.patch(`${API}/services/${service.id}/visibility`,{is_active:service.is_active===false});await fetchServices();toast.success('Listing visibility updated');}catch(e){toast.error('Could not update listing');}}}>{service.is_active===false?'Publish':'Pause'}</Button>
-                </div>
+                {canEdit&&<div className="flex gap-2 mt-3">
+                  <Button className="btn-secondary" onClick={()=>{if(!canEdit)return;setEditing(service.id);setFormData({title:service.title,description:service.description,category_id:service.category_id,price:service.price,duration_minutes:service.duration_minutes,location:service.location});setCreateOpen(true);}}>Edit</Button>
+                  <Button className="btn-secondary" onClick={async()=>{if(!canEdit)return;try{await axios.patch(`${API}/services/${service.id}/visibility`,{is_active:service.is_active===false});await fetchServices();toast.success('Listing visibility updated');}catch(e){toast.error('Could not update listing');}}}>{service.is_active===false?'Publish':'Pause'}</Button>
+                </div>}
               </div>
             ))}
           </div>
@@ -312,12 +317,17 @@ export const ProviderServices = () => {
 };
 
 export const ProviderBookings = () => {
+  const {user}=useAuth();
   const {bookings,loading,error,refresh:fetchBookings}=useBookingFeed('provider');
   const [updating,setUpdating]=useState(false);
   const inflight=useRef(false);
+  const current=useRef();current.current={bookings,user,loading,error};
+  const ownRows=bookings.filter(b=>ownsProviderBooking(b,user));
+  const safeRows=ownRows.map(b=>providerHistoryRow(b,user,loading||!!error));
 
   const updateStatus = async (bookingId, status) => {
-    if(inflight.current || loading || error) return false;
+    const latest=current.current;
+    if(inflight.current || latest.loading || latest.error || !providerMayTransition(latest.bookings.find(b=>b.id===bookingId),latest.user,status)) return false;
     inflight.current=true;setUpdating(true);
     try {
       const response=await axios.patch(`${API}/bookings/${bookingId}/status`, { status });
@@ -329,7 +339,7 @@ export const ProviderBookings = () => {
       await fetchBookings();return true;
     } catch (error) {
       toast.error(apiErrorMessage(error,'Unable to update booking status'));
-      if(status==='completed')await fetchBookings();
+      await fetchBookings();
       return false;
     }finally{inflight.current=false;setUpdating(false);}
   };
@@ -347,12 +357,14 @@ export const ProviderBookings = () => {
             <div className="animate-spin w-12 h-12 border-4 border-violet-500 border-t-transparent rounded-full mx-auto"></div>
           </div>
         ) : error&&!bookings.length?null:(
-          <BookingQueue bookings={bookings} scope="provider" renderBooking={(booking)=>( 
+          <BookingQueue bookings={safeRows} scope="provider" renderBooking={(booking)=>{
+            const allowed=providerMayWork(booking,user)&&!error&&!loading;
+            return (
               <div key={booking.id} data-testid={`booking-${booking.id}`} className="glass-card p-4 md:p-6">
                 <div className="flex flex-wrap justify-between items-start gap-3 mb-4">
                   <div>
                     <h3 className="text-xl font-heading font-bold mb-1">{booking.service_title}</h3>
-                    <p className="text-slate-400 text-sm">Customer: {booking.customer_name}</p>
+                    {allowed&&booking.customer_name&&<p className="text-slate-400 text-sm">Customer: {booking.customer_name}</p>}
                   </div>
                   <span className={`px-3 py-1 rounded-full text-xs font-medium ${
                     booking.status === 'completed' ? 'bg-green-500/20 text-green-400' :
@@ -367,14 +379,15 @@ export const ProviderBookings = () => {
                 <p className="text-slate-300 text-sm mb-4">
                   Scheduled: {scheduleLabel(booking.scheduled_date)}
                 </p>
-                {booking.notes && <p className="text-slate-400 text-sm mb-4">Notes: {booking.notes}</p>}
+                {allowed&&booking.notes && <p className="text-slate-400 text-sm mb-4">Notes: {booking.notes}</p>}
 
                 <p className="text-sm text-slate-300 mb-2">{servicePriceLabel(booking.price)}</p>
                 <p className="text-sm text-amber-200" data-testid="provider-booking-payment">Payment: {paymentLabel(booking)}</p>
-                <BookingTimeline booking={booking} showPayment={false} showJobPin/>
+                <BookingTimeline booking={booking} showPayment={false} showJobPin={allowed}/>
+                {!allowed&&['pending','accepted','on_the_way','in_progress'].includes(booking.status)&&<p data-testid="provider-work-restricted" role="status" className="text-amber-200 my-3">Work actions unavailable. Contact support about this booking. Customer information is restricted.</p>}
                 <CashBookingRecord booking={booking} role="provider" refresh={fetchBookings} disabled={loading||updating||!!error}/>
-                {!error&&<ProviderLocation booking={booking} refresh={fetchBookings} />}
-                {booking.status === 'pending' && (
+                {allowed&&<ProviderLocation booking={booking} refresh={fetchBookings} />}
+                {allowed&&booking.status === 'pending' && (
                   <div className="flex gap-3">
                     <Button
                       disabled={updating||!!error}
@@ -395,15 +408,15 @@ export const ProviderBookings = () => {
                   </div>
                 )}
 
-                {['accepted','on_the_way'].includes(booking.status) && (
+                {allowed&&['accepted','on_the_way'].includes(booking.status) && (
                   <Button disabled={updating||!!error} onClick={()=>updateStatus(booking.id, {accepted:'on_the_way', on_the_way:'in_progress'}[booking.status])}
                     data-testid={`advance-${booking.id}`} className="btn-primary w-full mt-3">
                     {{accepted:'Begin travel / On the way',on_the_way:'Arrived / Start service'}[booking.status]}
                   </Button>
                 )}
-                {booking.status==='in_progress'&&<FinishServiceGesture booking={booking} disabled={updating||!!error} onFinish={()=>updateStatus(booking.id,'completed')}/>}
+                {allowed&&booking.status==='in_progress'&&<FinishServiceGesture booking={booking} disabled={updating||!!error} onFinish={()=>updateStatus(booking.id,'completed')}/>}
               </div>
-            )}/>
+            );}}/>
         )}
         <WorkspaceCredit/>
       </div>

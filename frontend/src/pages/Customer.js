@@ -6,6 +6,7 @@ import {newCashfreeCheckout,getCashfreeConfig,disabledCashfree} from '../lib/cas
 import {PendingCheckouts} from '../components/PendingCheckouts';
 import {BookingTimeline,useBookingFeed,statusLabel} from '../components/BookingTracking';
 import {CashBookingRecord} from '../components/CashBookingRecord';
+import {partnerUnavailable} from '../lib/partnerAccess';
 import {CustomerJobPin} from '../components/LiveBookingLocation';
 import { toast } from 'sonner';
 import { Button } from '../components/ui/button';
@@ -174,6 +175,7 @@ export const CustomerDashboard = () => {
                     <div>
                       <h3 className="font-medium mb-1">{booking.service_title}</h3>
                       <p className="text-sm text-slate-400">Provider: {booking.provider_name}</p>
+                      {partnerUnavailable(booking)&&<p className="text-amber-200 text-xs">Assigned partner currently unavailable. Contact support about this booking.</p>}
                       <p className="text-xs text-slate-500 mt-1">
                         {new Date(booking.scheduled_date).toLocaleString()}
                       </p>
@@ -270,8 +272,8 @@ const BookingCard = ({ booking, fetchBookings, cashDisabled }) => {
         {booking.notes && <p className="text-slate-400">Notes: {booking.notes}</p>}
       </div>
 
-      <BookingTimeline booking={booking} showLocation showJobPin />
-      <CustomerJobPin booking={booking} refresh={fetchBookings} />
+      <BookingTimeline booking={booking} showLocation={booking.assigned_provider_available===true&&!cashDisabled} showJobPin />
+      {partnerUnavailable(booking)?<p data-testid="assigned-partner-unavailable" role="status" className="text-amber-200 mt-3">Assigned partner currently unavailable. Contact support about this booking. No reassignment, cancellation or refund has been confirmed.</p>:!cashDisabled&&<CustomerJobPin booking={booking} refresh={fetchBookings} />}
       <CashBookingRecord booking={booking} role="customer" refresh={fetchBookings} disabled={cashDisabled}/>
       {booking.status === 'completed' && (
         <div className="mt-4 pt-4 border-t border-slate-800">

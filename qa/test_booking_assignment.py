@@ -174,7 +174,9 @@ def test_assigned_partner_eligibility_is_rechecked_before_acceptance(qa,change_t
     if change_type=="deletion":
         run(qa.db.account_deletion_requests.insert_one({"_id":partner,"status":"requested"}))
     r=qa.c.patch("/api/bookings/"+b["id"]+"/status",headers=h(token),json={"status":"accepted"})
-    assert r.status_code in (401,409),r.text
+    # Central active/approved gate now rejects unapproved profiles with 403
+    # before assignment-specific eligibility returns 409. Still no mutation.
+    assert r.status_code in (401,403,409),r.text
     assert record(qa,b)["status"]=="pending"
 
 # Mock the exact boundary between observed assignment eligibility and booking CAS.

@@ -24,6 +24,7 @@ from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError
 from cashfree_sandbox import paise
 from account_deletion import ensure_no_pending_request, pending, eligible_provider_ids
+import provider_access
 
 PRODUCTION_BASE = 'https://api.cashfree.com/pg'
 API_VERSION = '2025-01-01'
@@ -268,6 +269,7 @@ async def create_checkout(db, gateway, config, data, user):
             raise HTTPException(409, 'Start a new checkout for changed details')
         if record['status'] != 'created' or record['expires_at'] <= now().isoformat():
             raise HTTPException(409, 'Check the existing payment status; do not pay again')
+        await provider_access.require_active_approved(db,record['booking']['provider_id'],customer_context=True)
         if record.get('session'):
             return {'order_id': key, 'payment_session_id': record['session'], 'mode': 'production'}
     else:
@@ -292,6 +294,7 @@ async def create_checkout(db, gateway, config, data, user):
     # race cannot discard captured payments or committed financial history.
     await ensure_no_pending_request(db,user['sub'])
     await ensure_no_pending_request(db,record['booking']['provider_id'],provider=True)
+    await provider_access.require_active_approved(db,record['booking']['provider_id'],customer_context=True)
     order_payload = {'order_id':key, 'order_amount':record['amount_paise']/100, 'order_currency':'INR',
                      'order_expiry_time':record['expires_at'], 'customer_details':record['customer_details'],
                      'order_meta': {'notify_url':config.webhook_url}}

@@ -1,4 +1,5 @@
 import React from 'react';
+import BookingNotifications from './BookingNotifications';
 import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Home, Search, User, Bell, Menu } from 'lucide-react';
@@ -81,6 +82,7 @@ export const Navbar = () => {
             <img src={isMarket ? '/brand/endless-path-wordmark.svg' : '/brand/endless-path-wordmark-reverse.svg'} alt="Endless Path" width="172" height="44" className="max-w-[45vw] h-auto" />
           </Link>
 
+          {user&&['customer','provider'].includes(user.role)&&<BookingNotifications key={user.role+':'+user.id} role={user.role}/>}
           <Link to="/account-deletion" data-testid="mobile-account-deletion-link" className="md:hidden text-xs text-slate-300 underline text-right max-w-[92px]">Account deletion</Link>
           <nav className="hidden md:flex items-center gap-4">
             <Link to="/account-deletion" data-testid="nav-account-deletion" className="text-slate-300 hover:text-white text-sm underline whitespace-nowrap">Account deletion</Link>
