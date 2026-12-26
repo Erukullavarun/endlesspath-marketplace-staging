@@ -1,15 +1,18 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ArrowRight, Search, MapPin, Wrench, Home, Printer, Truck, Utensils, Building, HardHat, BookOpen, Tractor, Recycle, Smartphone, AlertCircle, Grid3X3, CalendarDays, ClipboardList, Mail, Phone, Instagram } from 'lucide-react';
+import { ArrowRight, Search, MapPin, Wrench, Home, Printer, Truck, Utensils, Building, HardHat, BookOpen, Tractor, Recycle, Smartphone, AlertCircle, Grid3X3, CalendarDays, ClipboardList, Mail, Phone, Instagram, Bubbles, Snowflake, Plug, Droplets, Zap, Hammer, Bug, PaintRoller, Sprout, Shirt, Scissors, Heart, Car, Shield, Sun } from 'lucide-react';
 import axios from 'axios';
 import { API,useAuth } from '../context/AuthContext';
 import { catalogueUrl, SEARCH_LIMIT } from '../lib/catalogue';
 import './marketplace.css';
+import { categoryAvailability } from '../lib/categoryAvailability';
 
 const categoryIcons = {
   'alert-circle': AlertCircle, wrench: Wrench, home: Home, printer: Printer,
   truck: Truck, utensils: Utensils, building: Building, 'hard-hat': HardHat,
-  book: BookOpen, tractor: Tractor, recycle: Recycle, grid: Smartphone
+  book: BookOpen, tractor: Tractor, recycle: Recycle, grid: Smartphone,
+  bubbles:Bubbles,snowflake:Snowflake,plug:Plug,droplets:Droplets,zap:Zap,hammer:Hammer,bug:Bug,
+  'paint-roller':PaintRoller,sprout:Sprout,shirt:Shirt,scissors:Scissors,heart:Heart,car:Car,shield:Shield,sun:Sun
 };
 const CategoryIcon = ({ name }) => {
   const Icon = categoryIcons[name] || Grid3X3;
@@ -75,6 +78,7 @@ export const HomePage = () => {
               {categories.map(category => <Link key={category.id} to={catalogueUrl({category:category.id})} data-testid={`category-${category.name.toLowerCase().replace(/\s+/g, '-')}`} className="market-category-card">
                 <span className="market-category-icon"><CategoryIcon name={category.icon}/></span>
                 <span className="market-category-name">{category.name}</span>
+                <span className="market-category-description" data-testid="category-availability">{categoryAvailability(category)}</span>
                 {category.description && <span className="market-category-description">{category.description}</span>}
               </Link>)}
             </div>}

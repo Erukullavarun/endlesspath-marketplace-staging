@@ -1,4 +1,6 @@
+import {CouponAdmin} from '../components/CouponAdmin';
 import {CashBookingRecord} from '../components/CashBookingRecord';
+import {CommissionBreakdown,CommissionSummary} from '../components/CommissionProjection';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import axios from 'axios';
 import { Users, Briefcase, DollarSign, TrendingUp, Check, X } from 'lucide-react';
@@ -83,6 +85,7 @@ export const AdminDashboard = () => {
           </div>
         </div>
 
+        <CommissionSummary summary={stats?.commission_projection} role="admin"/>
         <div className="glass-card p-8">
           <h2 className="text-2xl font-heading font-bold mb-6">Quick Actions</h2>
           <div className="grid md:grid-cols-3 gap-4">
@@ -116,6 +119,7 @@ export const AdminDashboard = () => {
             </Button>
           </div>
         </div>
+        <CouponAdmin/>
         <WorkspaceCredit/>
       </div>
     </div>
@@ -386,6 +390,7 @@ export const AdminBookings = () => {
       <div className="flex flex-wrap justify-between gap-2 items-start"><div className="min-w-0"><h2 className="font-semibold break-words">{b.service_title || 'Unnamed service'}</h2><p className="text-xs text-slate-400 break-all">Reference: {b.tracking_reference || b.id}</p></div><span className="rounded-full bg-violet-950 border border-violet-800 text-xs px-3 py-1">{dispatchStateLabel(b)||bookingStatusLabel(b.status)}</span></div>
       <div className="grid sm:grid-cols-2 gap-2 text-sm"><p className="text-slate-300 break-words">Customer: {b.customer_name || 'Not available'}</p><p className="text-slate-300 break-words">Provider: {bookingProviderLabel(b)}</p><p className="text-slate-300">Scheduled: {scheduleLabel(b.scheduled_date)}</p><p className="text-slate-300">{servicePriceLabel(b.price)}</p></div>
       <p className="text-sm text-amber-200" data-testid="admin-booking-payment">Payment: {paymentLabel(b)}</p>
+      <CommissionBreakdown booking={b} stale={!!error}/>
       <CashBookingRecord booking={b} role="admin" refresh={refreshAfterAssignment} disabled={!!error||refreshing||busyAssignmentIds.has(b.id)}/>
       {b.partner_assigned_by_admin===true&&<p className="text-xs text-violet-300 font-medium">Assigned by Endless Path</p>}
       {canAssignPartner(b)&&<PartnerAssignmentControl key={`${b.id}:${b.provider_id}:${b.assignment_version}`} booking={b} disabled={!!error||refreshing} mutationBusy={busyAssignmentIds.has(b.id)} performAssignment={performAssignment} refreshRecords={refreshAfterAssignment}/>}
@@ -399,20 +404,34 @@ export const AdminCategories = () => {
   const [name,setName]=useState('');
   const [description,setDescription]=useState('');
   const [busy,setBusy]=useState(false);
+  const [presetConfirm,setPresetConfirm]=useState(false);
+  const [presetResult,setPresetResult]=useState(null);
   const load=async()=>{try{setCategories((await axios.get(`${API}/categories`)).data);}catch{toast.error('Unable to load categories');}};
   useEffect(()=>{load();},[]);
   const create=async e=>{e.preventDefault();setBusy(true);
     try {await axios.post(`${API}/categories`,{name,description});setName('');setDescription('');await load();toast.success('Category added');}
     catch{toast.error('Unable to create category');}finally{setBusy(false);}
   };
+  const installPreset=async()=>{
+    if(busy||!presetConfirm)return;
+    setBusy(true);setPresetResult(null);
+    try {const {data}=await axios.post(`${API}/admin/categories/home-service-preset`);setPresetResult(data);setPresetConfirm(false);await load();toast.success('Home-service categories reviewed and added');}
+    catch{toast.error('Unable to finish adding the preset. Retry safely.');}finally{setBusy(false);}
+  };
   return <main className="min-h-screen py-8 pb-24 max-w-5xl mx-auto px-4">
     <h1 className="text-3xl md:text-4xl font-heading font-bold gradient-text mb-4">Manage Categories</h1>
     <WorkspaceNav role="admin" current="/admin/categories"/>
+    <section className="glass-card p-5 space-y-3 mb-5">
+      <h2 className="font-bold">Home-service catalogue</h2><p>Expand the catalogue with cleaning, appliance repair, home maintenance, grooming and other categories. This only adds missing category labels—not providers, listings or prices. Existing categories remain unchanged.</p>
+      <label className="flex items-start gap-2"><input data-testid="category-preset-confirm" type="checkbox" checked={presetConfirm} disabled={busy} onChange={e=>setPresetConfirm(e.target.checked)} /> Add the missing category labels</label>
+      <Button type="button" data-testid="category-preset-install" disabled={busy||!presetConfirm} onClick={installPreset}>Add home-service categories</Button>
+      {presetResult&&<p role="status" data-testid="category-preset-result">{presetResult.added} added; {presetResult.existing} already present.</p>}
+    </section>
     <form onSubmit={create} className="glass-card p-5 space-y-3 mb-5">
       <label className="block">Category name<input required value={name} onChange={e=>setName(e.target.value)} className="block w-full bg-slate-950 border border-slate-700 p-2 rounded" /></label>
       <label className="block">Description<textarea required value={description} onChange={e=>setDescription(e.target.value)} className="block w-full bg-slate-950 border border-slate-700 p-2 rounded" /></label>
       <Button disabled={busy} type="submit">Add Category</Button>
     </form>
-    <div className="space-y-3">{categories.map(c=><article className="glass-card p-5" key={c.id}><h2 className="font-bold">{c.name}</h2><p>{c.description}</p><p>{c.service_count} services</p></article>)}</div>
+    <div className="space-y-3">{categories.map(c=><article className="glass-card p-5" key={c.id}><h2 className="font-bold">{c.name}</h2><p>{c.description}</p><p>{c.service_count===0?"No published listings":`${c.service_count} published listing(s)`}</p>{Array.isArray(c.sub_services)&&c.sub_services.length>0&&<p className="text-slate-400 text-xs">Possible service types: {c.sub_services.join(" · ")}</p>}</article>)}</div>
   </main>;
 };

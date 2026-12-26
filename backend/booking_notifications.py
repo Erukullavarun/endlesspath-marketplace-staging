@@ -8,6 +8,8 @@ from fastapi import Depends, HTTPException, Response
 from pymongo.errors import DuplicateKeyError
 import provider_access
 import account_deletion
+import cash_booking
+import membership
 
 WINDOW_DAYS=30
 MAX_BOOKINGS=200
@@ -20,6 +22,46 @@ CUSTOMER_MESSAGES={
     "completed":"Your booking is complete",
     "cancelled":"Your booking was cancelled",
     "rejected":"Your booking was declined",
+}
+
+PROVIDER_MESSAGES={
+    "accepted":"Booking accepted",
+    "on_the_way":"Travel started for your booking",
+    "in_progress":"Service started",
+    "completed":"Service completed",
+    "cancelled":"Your assigned booking was cancelled",
+    "rejected":"You declined the booking",
+}
+ADMIN_MESSAGES={
+    "pending":"New booking request received",
+    "accepted":"Partner accepted a booking",
+    "on_the_way":"Partner started travel",
+    "in_progress":"Partner started service",
+    "completed":"Booking completed",
+    "cancelled":"Booking cancelled",
+    "rejected":"Booking declined",
+}
+CASH_MESSAGES={
+    "report":{
+        "customer":"Partner reported cash collection. Please confirm or dispute.",
+        "provider":"Your cash collection report was recorded.",
+        "admin":"Partner reported cash collection. Customer response pending.",
+    },
+    "confirm":{
+        "customer":"Your cash acknowledgement was recorded.",
+        "provider":"Customer acknowledged your cash collection report.",
+        "admin":"Customer acknowledged a cash report. Review pending.",
+    },
+    "dispute":{
+        "customer":"Your cash dispute was recorded.",
+        "provider":"Customer disputed your cash collection report.",
+        "admin":"Customer disputed a cash report. Support review required.",
+    },
+    "reconcile":{
+        "customer":"Admin reconciled cash statements. Cash was not independently verified.",
+        "provider":"Admin reconciled cash statements. No payout was created.",
+        "admin":"Cash statements reconciled. No payment or settlement verified.",
+    },
 }
 
 def timestamp(value):
@@ -38,31 +80,66 @@ def event(user,b,kind,message,at,key,cutoff):
     if not stamp or stamp<cutoff:return None
     return {"id":digest(user["sub"],user["role"],b["_id"],kind,key),"kind":kind,"message":message,"at":stamp.isoformat(),"read":False}
 
-def events_for(user,b,cutoff):
+def status_events(user,b,cutoff,messages,minimum=None,suppress_accept_at=None):
     result=[]
-    if user["role"]=="customer":
-        if str(b.get("customer_id"))!=user["sub"]:return []
-        for item in b.get("timeline") or []:
-            if not isinstance(item,dict):continue
-            status=item.get("status")
-            at=item.get("at")
-            if status in CUSTOMER_MESSAGES:
-                stamp=timestamp(at)
-                if not stamp:continue
-                row=event(user,b,"booking_status",CUSTOMER_MESSAGES[status],at,status+":"+stamp.isoformat(),cutoff)
-                if row:result.append(row)
+    for item in b.get("timeline") or []:
+        if not isinstance(item,dict):continue
+        status=item.get("status")
+        stamp=timestamp(item.get("at"))
+        if not isinstance(status,str) or status not in messages or not stamp or (minimum and stamp<minimum):continue
+        # Matched-offer acceptance is also the assignment; one partner notice for that committed event.
+        if status=="accepted" and suppress_accept_at is not None and stamp==suppress_accept_at:continue
+        row=event(user,b,"booking_status",messages[status],item.get("at"),status+":"+stamp.isoformat(),cutoff)
+        if row:result.append(row)
+    return result
+
+def payment_events(user,b,cutoff):
+    """Read committed payment records; never infer settlement or a refund."""
+    rows=[]
+    mode=b.get("payment_mode")
+    if mode in ("cashfree_sandbox","cashfree_production") and b.get("payment_status")=="paid" and b.get("payment_order_id"):
+        message=("Sandbox payment confirmed (test only)" if mode=="cashfree_sandbox" else
+                 "Payment recorded as confirmed by the gateway; settlement not verified")
+        row=event(user,b,"booking_payment",message,b.get("created_at"),mode,cutoff)
+        if row:rows.append(row)
+    if mode!="cash" or b.get("status")!="completed":return rows
+    report=b.get("cash_provider_report")
+    ack=b.get("cash_customer_acknowledgement")
+    reconciliation=b.get("cash_admin_reconciliation")
+    amount=b.get("cash_expected_amount_paise")
+    if type(amount) is not int or amount<=0:return rows
+    if not isinstance(report,dict) or report.get("actor_id")!=b.get("provider_id") or report.get("amount_paise")!=amount:return rows
+    if b.get("payment_status") not in (cash_booking.REPORTED,cash_booking.ACKNOWLEDGED,cash_booking.DISPUTED,cash_booking.RECONCILED):return rows
+    def add(kind,item):
+        row=event(user,b,"cash_record",CASH_MESSAGES[kind][user["role"]],item.get("at"),kind,cutoff)
+        if row:rows.append(row)
+    add("report",report)
+    if not isinstance(ack,dict) or ack.get("actor_id")!=b.get("customer_id") or ack.get("amount_paise")!=amount:return rows
+    decision=ack.get("decision")
+    if decision=="dispute" and b.get("payment_status")==cash_booking.DISPUTED:
+        add("dispute",ack)
+    if decision=="confirm" and b.get("payment_status") in (cash_booking.ACKNOWLEDGED,cash_booking.RECONCILED):
+        add("confirm",ack)
+        if b.get("payment_status")==cash_booking.RECONCILED and isinstance(reconciliation,dict) and reconciliation.get("actor_id") and reconciliation.get("amount_paise")==amount:
+            add("reconcile",reconciliation)
+    return rows
+
+def events_for(user,b,cutoff):
+    role=user["role"]
+    result=[]
+    if role in ("customer","admin"):
+        if role=="customer" and str(b.get("customer_id"))!=user["sub"]:return []
+        result.extend(status_events(user,b,cutoff,CUSTOMER_MESSAGES if role=="customer" else ADMIN_MESSAGES))
         for change in b.get("assignment_audit") or []:
             if not isinstance(change,dict) or type(change.get("version")) is not int or change["version"]<1:continue
-            row=event(user,b,"booking_assignment","Your booking was assigned to another partner",change.get("at"),str(change["version"]),cutoff)
+            message="Your booking was assigned to another partner" if role=="customer" else "Booking reassigned to another partner"
+            row=event(user,b,"booking_assignment",message,change.get("at"),str(change["version"]),cutoff)
             if row:result.append(row)
-        # Existing legacy bookings without a recorded timeline: do not invent
-        # timestamps or historical events.
-    elif user["role"]=="provider":
+    elif role=="provider":
         if str(b.get("provider_id"))!=user["sub"]:return []
-        # Reassignments get a new version. Offer-only dispatch has null provider
-        # until acceptance. Actual assigned booking only; never invitees.
         version=b.get("assignment_version",0)
         at=b.get("created_at")
+        accepted_is_assignment=False
         if type(version) is not int or version<0:return []
         audits=b.get("assignment_audit") or []
         if version>0:
@@ -72,16 +149,20 @@ def events_for(user,b,cutoff):
                 accepted=[x for x in b.get("timeline") or [] if isinstance(x,dict) and x.get("status")=="accepted"]
                 if not accepted:return []
                 at=accepted[-1].get("at")
-            else:
-                # Fail closed rather than expose a synthetic date.
-                return []
+                accepted_is_assignment=True
+            else:return []
+        assigned_at=timestamp(at)
+        if not assigned_at:return []
         row=event(user,b,"order_assigned","New order assigned to you",at,str(version),cutoff)
         if row:result.append(row)
+        result.extend(status_events(user,b,cutoff,PROVIDER_MESSAGES,assigned_at,assigned_at if accepted_is_assignment else None))
+    else:return []
+    result.extend(payment_events(user,b,cutoff))
     return result
 
 async def inbox(db,user):
     role=user.get("role")
-    if role not in ("customer","provider"):raise HTTPException(403,"Notification inbox unavailable")
+    if role not in ("customer","provider","admin"):raise HTTPException(403,"Notification inbox unavailable")
     uid=user["sub"]
     # Notification access is stricter than restricted historical/cash access:
     # no new-job alerts to inactive/unapproved or deletion-requested partners.
@@ -89,14 +170,35 @@ async def inbox(db,user):
         raise HTTPException(403,"Notification inbox unavailable")
     cutoff=datetime.now(timezone.utc)-timedelta(days=WINDOW_DAYS)
     since=cutoff.isoformat()
-    owner_field="customer_id" if role=="customer" else "provider_id"
-    query={owner_field:uid,"$or":[{"created_at":{"$gte":since}},{"timeline.at":{"$gte":since}},{"assignment_audit.at":{"$gte":since}}]}
-    fields={"_id":1,"customer_id":1,"provider_id":1,"created_at":1,"timeline":1,"assignment_version":1,"assignment_audit":1,"dispatch_preference":1}
+    owner={} if role=="admin" else {"customer_id" if role=="customer" else "provider_id":uid}
+    query={**owner,"$or":[{"created_at":{"$gte":since}},{"timeline.at":{"$gte":since}},{"assignment_audit.at":{"$gte":since}},
+        {"cash_provider_report.at":{"$gte":since}},{"cash_customer_acknowledgement.at":{"$gte":since}},{"cash_admin_reconciliation.at":{"$gte":since}}]}
+    fields={key:1 for key in ("_id","customer_id","provider_id","created_at","timeline","assignment_version","assignment_audit","dispatch_preference",
+        "status","payment_mode","payment_status","payment_order_id","cash_expected_amount_paise","cash_provider_report","cash_customer_acknowledgement","cash_admin_reconciliation")}
     bookings=await db.bookings.find(query,fields).sort("created_at",-1).to_list(MAX_BOOKINGS)
     unique={}
     for booking in bookings:
         for row in events_for(user,booking,cutoff):
             unique[row["id"]]=row
+    # Only an actual timestamped status transition can create an approval alert.
+    # The profile holds the latest transition (not an invented full history).
+    if role in ("provider","admin"):
+        acl={"status_transition_at":{"$gte":since}}
+        if role=="provider":acl.update(user_id=uid,status="approved")
+        profiles=await db.provider_profiles.find(acl,{"_id":1,"status":1,"status_transition_at":1}).sort("status_transition_at",-1).to_list(MAX_BOOKINGS)
+        for profile in profiles:
+            status=profile.get("status")
+            if status not in ("approved","pending","blocked","rejected"):continue
+            if role=="provider" and status!="approved":continue
+            stamp=timestamp(profile.get("status_transition_at"))
+            if not stamp:continue
+            message="Your partner account was approved" if role=="provider" else {"approved":"Partner account approved","pending":"Partner account moved to pending review","blocked":"Partner account blocked","rejected":"Partner account rejected"}[status]
+            row=event(user,profile,"provider_approval",message,profile["status_transition_at"],status+":"+stamp.isoformat(),cutoff)
+            if row:unique[row["id"]]=row
+    if role=="customer":
+        for source,kind,message,at in await membership.notices(db,uid,cutoff):
+            row=event(user,source,kind,message,at,kind+":"+at,cutoff)
+            if row:unique[row["id"]]=row
     items=sorted(unique.values(),key=lambda r:(r["at"],r["id"]),reverse=True)[:MAX_EVENTS]
     ids=[digest(uid,role,r["id"]) for r in items]
     acknowledged={a["_id"] for a in await db.notification_reads.find({"_id":{"$in":ids},"user_id":uid,"role":role},{"_id":1}).to_list(MAX_EVENTS)}

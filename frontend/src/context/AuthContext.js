@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import axios from 'axios';
+import {isPilotActivation,pilotClientRequestId,clearPilotBrowserSeed} from '../lib/phonePilotRetry';
 
 const AuthContext = createContext(null);
 const BASE = (process.env.REACT_APP_BACKEND_URL || '').replace(/\/+$/, '');
@@ -23,6 +24,8 @@ export const AuthProvider = ({ children }) => {
   const [loading, setLoading] = useState(true);
   const [qaLoginOnly,setQaLoginOnly]=useState(false);
   const sessionToken = useRef(null);
+  const directActivation=useRef(null),directAttempt=useRef(null);
+  const [phonePilotDirect,setPhonePilotDirect]=useState(false);
   const logout = useCallback(() => {
     // Foreground GPS controller stops synchronously before credentials are cleared.
     window.dispatchEvent(new Event('endlesspath:logout'));
@@ -75,20 +78,38 @@ export const AuthProvider = ({ children }) => {
   const phonePilotCapability = useCallback(async () => {
     const {data} = await axios.get(`${API}/auth/phone-pilot/capability`);
     if(data?.login_only===true)setQaLoginOnly(true);
-    return data?.enabled === true;
+    const activation=data?.enabled===true&&data?.login_only===true&&isPilotActivation(data.activation_id)?data.activation_id:null;
+    if(activation!==directActivation.current)directAttempt.current=null;
+    directActivation.current=activation;
+    setPhonePilotDirect(Boolean(activation));
+    if(data?.enabled!==true)clearPilotBrowserSeed();
+    // A partially upgraded login-only server must not send a non-recoverable test SMS.
+    return data?.enabled===true&&(data?.login_only!==true||Boolean(activation));
   },[]);
   const beginPhonePilot = async (phone, consent) => {
     if(consent!==true)throw new Error("Test SMS consent required");
-    const {data} = await axios.post(`${API}/auth/phone-pilot/begin`, {phone,consent:true});
+    const activation=directActivation.current;
+    let ids={};
+    if(activation){
+      const client_request_id=await pilotClientRequestId(activation,phone);
+      if(directActivation.current!==activation)throw new Error('Verification changed. Refresh and try again.');
+      ids={activation_id:activation,client_request_id};
+      directAttempt.current=ids;
+    }
+    const {data} = await axios.post(`${API}/auth/phone-pilot/begin`, {phone,consent:true,...ids});
     if(data?.otp_required!==true||typeof data?.challenge_id!=='string'||data.challenge_id.length<32||data.channel!=='sms'||data.access_token)throw new Error('Unable to request verification');
     return data;
   };
   const confirmPhonePilot = async (challenge_id, code) => {
-    const {data} = await axios.post(`${API}/auth/phone-pilot/verify`, {challenge_id,code});
+    const activation=directActivation.current;
+    const ids=activation?directAttempt.current:null;
+    if(activation&&ids?.activation_id!==activation)throw new Error('Return to your mobile number to recover the original verification request.');
+    const {data} = await axios.post(`${API}/auth/phone-pilot/verify`, {challenge_id,code,...(ids||{})});
     if(data?.user?.role!=='customer')throw new Error('Customer test access required');
+    directAttempt.current=null;
     return acceptSession(data);
   };
   const register = async (userData) => (await axios.post(`${API}/auth/register`, userData)).data;
-  return <AuthContext.Provider value={{user, loading, qaLoginOnly, login, confirmOtp, phonePilotCapability, beginPhonePilot, confirmPhonePilot, register, logout, refetchUser: fetchUser}}>{children}</AuthContext.Provider>;
+  return <AuthContext.Provider value={{user, loading, qaLoginOnly, phonePilotDirect, login, confirmOtp, phonePilotCapability, beginPhonePilot, confirmPhonePilot, register, logout, refetchUser: fetchUser}}>{children}</AuthContext.Provider>;
 };
 export { API };

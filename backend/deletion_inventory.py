@@ -11,7 +11,7 @@ KNOWN_COLLECTIONS={
     "subscriptions","payments","cashfree_orders","cashfree_live_orders",
     "account_deletion_requests","account_deletion_reauth_limits","otp_challenges",
     "otp_limits","booking_tracking_points","booking_job_pins","notification_reads",
-    "payment_release_metadata"
+    "payment_release_metadata","loyalty_reward_ledgers"
 }
 
 def equivalents(ident):
@@ -50,6 +50,7 @@ async def inventory(db, account_id, role):
         "sandbox_checkout_records":("cashfree_orders",checkout_scope),
         "production_checkout_records":("cashfree_live_orders",checkout_scope),
         "deletion_requests":("account_deletion_requests",scope("_id")),
+        "loyalty_reward_ledger":("loyalty_reward_ledgers",scope("_id")),
         "deletion_reauth_limits":("account_deletion_reauth_limits",{"_id":{"$regex":"^"+re.escape(account_id)+":"}}),
         "otp_challenges":("otp_challenges",scope("_id")),
         "notification_acknowledgements":("notification_reads",scope("user_id")),

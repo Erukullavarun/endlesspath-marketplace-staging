@@ -53,6 +53,14 @@ with sync_playwright() as pw:
     expect(panel.get_by_role('button',name='Mark read')).to_have_count(0)
     mark('Approved provider receives generic order alert, read persists across refresh')
     admin=login('admin')
+    panel=open_bell(admin);expect(panel).to_contain_text('New booking request received')
+    assert 'Fictional private home' not in panel.inner_text()
+    expect(panel.get_by_role('link',name='Open bookings')).to_have_attribute('href','/admin/bookings')
+    panel.get_by_role('button',name='Mark read').first.click()
+    expect(notif(admin).get_by_role('button',name='Notifications, 0 unread')).to_be_visible()
+    panel=reload_bell(admin);expect(panel).to_contain_text('New booking request received')
+    expect(panel.get_by_role('button',name='Mark read')).to_have_count(0)
+    mark('Admin receives own generic booking inbox and read state persists; opens admin bookings')
     r=api(admin,'PATCH','/api/admin/bookings/'+bid+'/assignment',{'target_service_id':alternate['id'],'expected_provider_id':original['provider_id'],'expected_assignment_version':0})
     assert r['status']==200,r
     old=login('provider');panel=open_bell(old);expect(panel).to_contain_text('No recent notifications.')
@@ -63,7 +71,11 @@ with sync_playwright() as pw:
     customer=login('customer');panel=open_bell(customer);expect(panel).to_contain_text('Your booking was assigned to another partner')
     expect(panel).to_contain_text('Your booking was accepted')
     mark('New partner sees own notification; customer sees reassignment and accepted event')
-    admin=login('admin');r=api(admin,'PATCH','/api/admin/providers/'+alternate['provider_id']+'/status?status=blocked');assert r['status']==200,r
+    admin=login('admin');panel=open_bell(admin)
+    expect(panel).to_contain_text('Booking reassigned to another partner')
+    expect(panel).to_contain_text('Partner accepted a booking')
+    mark('Admin receives reassignment and accepted events from actual booking lifecycle')
+    r=api(admin,'PATCH','/api/admin/providers/'+alternate['provider_id']+'/status?status=blocked');assert r['status']==200,r
     new=login('partner','provider');panel=open_bell(new);expect(panel).to_contain_text('Notifications unavailable')
     expect(notif(new).get_by_role('button',name='Notifications, 0 unread')).to_be_visible()
     new.goto(origin+'/provider/bookings');expect(new.get_by_text('Fictional private home',exact=True)).to_have_count(0)

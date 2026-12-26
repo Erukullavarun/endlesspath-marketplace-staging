@@ -90,9 +90,11 @@ def install_login_only_gate(app, authorize, direct_pilot_enabled=None):
     without the appropriate app authentication. Existing role guards still run.
     """
     app.state.staging_login_only=True
-    def direct_enabled():
-        try:return bool(direct_pilot_enabled and direct_pilot_enabled())
-        except Exception:return False
+    def current_direct_activation():
+        try:
+            value=direct_pilot_enabled() if direct_pilot_enabled else None
+            return value if isinstance(value,str) and re.fullmatch(r"[0-9a-f]{64}",value) else None
+        except Exception:return None
     headers={"Cache-Control":"no-store, private","X-Robots-Tag":"noindex,nofollow"}
     def deny(status=401,detail="Sign in to the private QA app"):
         return JSONResponse({"detail":detail},status_code=status,headers=headers)
@@ -103,14 +105,15 @@ def install_login_only_gate(app, authorize, direct_pilot_enabled=None):
         if path=="/healthz" and method=="GET":
             return await call_next(request)
         if path=="/api/auth/phone-pilot/capability" and method=="GET":
-            return JSONResponse({"enabled":direct_enabled(),"login_only":True},headers=headers)
+            activation=current_direct_activation()
+            return JSONResponse({"enabled":bool(activation),"login_only":True,**({"activation_id":activation} if activation else {})},headers=headers)
         if path=="/api/auth/login" and method=="POST":
             try:
                 length=int(request.headers.get("content-length","0"))
             except ValueError:return deny(400,"Invalid sign-in request")
             if length>8192 or length<0:return deny(413,"Invalid sign-in request")
             response=await call_next(request)
-        elif path in ("/api/auth/phone-pilot/begin","/api/auth/phone-pilot/verify") and method=="POST" and direct_enabled():
+        elif path in ("/api/auth/phone-pilot/begin","/api/auth/phone-pilot/verify") and method=="POST" and current_direct_activation():
             # Reject chunked/oversized bodies; the HTTP server must enforce framing. Validate the
             # actual body too, and never echo malformed fields (phone/code) in error responses.
             try:
@@ -122,10 +125,12 @@ def install_login_only_gate(app, authorize, direct_pilot_enabled=None):
                 if len(raw)!=length:return deny(400,"Invalid sign-in request")
                 obj=json.loads(raw)
                 if not isinstance(obj,dict):return deny(400,"Invalid sign-in request")
+                id_fields={"activation_id","client_request_id"}
+                valid_ids=all(isinstance(obj.get(k),str) and re.fullmatch(r"[0-9a-f]{64}",obj[k]) for k in id_fields)
                 if path.endswith("/begin"):
-                    valid=set(obj)=={"phone","consent"} and isinstance(obj["phone"],str) and 1<=len(obj["phone"])<=40 and obj["consent"] is True
+                    valid=valid_ids and set(obj)=={"phone","consent"}|id_fields and isinstance(obj["phone"],str) and 1<=len(obj["phone"])<=40 and obj["consent"] is True
                 else:
-                    valid=set(obj)=={"challenge_id","code"} and isinstance(obj["challenge_id"],str) and bool(re.fullmatch(r"[A-Za-z0-9_-]{32,100}",obj["challenge_id"])) and isinstance(obj["code"],str) and bool(re.fullmatch(r"[0-9]{6}",obj["code"]))
+                    valid=valid_ids and set(obj)=={"challenge_id","code"}|id_fields and isinstance(obj["challenge_id"],str) and bool(re.fullmatch(r"[A-Za-z0-9_-]{32,100}",obj["challenge_id"])) and isinstance(obj["code"],str) and bool(re.fullmatch(r"[0-9]{6}",obj["code"]))
                 if not valid:return deny(400,"Invalid sign-in request")
             except (ValueError,UnicodeDecodeError,TypeError):
                 return deny(400,"Invalid sign-in request")

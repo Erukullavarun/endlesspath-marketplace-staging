@@ -18,6 +18,8 @@ import cashfree_webhook
 import account_deletion
 import provider_access
 import booking_tracking
+import service_categories
+import commission
 from cashfree_checkout import CheckoutRequest, create_checkout, confirm_checkout
 import re
 import secrets
@@ -156,22 +158,22 @@ async def begin_phone_pilot(request: phone_pilot.PhoneRequest, background_tasks:
     direct=None
     if getattr(http_request.app.state,"staging_login_only",False):
         direct=phone_pilot.direct_run()
-        if direct is None:raise HTTPException(403,"Private phone sign-in unavailable")
+        if direct is None or request.activation_id!=phone_pilot.activation_id(direct) or not request.client_request_id:raise HTTPException(403,"Private phone sign-in unavailable")
         try:await phone_pilot.consume_direct_attempt(db,direct,"begin",http_request.client.host if http_request.client else "unknown")
         except HTTPException:raise
         except Exception:raise HTTPException(503,"Sign-in unavailable")
-    challenge=phone_pilot.issue_id()
+    challenge=phone_pilot.direct_challenge_id(direct,request.phone,request.client_request_id) if direct is not None else phone_pilot.issue_id()
     # Send the same response before the protected background task looks up any account or calls a provider.
     background_tasks.add_task(phone_pilot.try_begin,db,request.phone,challenge,direct)
     return phone_pilot.generic_ack(challenge)
 
 @api_router.post("/auth/phone-pilot/verify")
-async def verify_phone_pilot(request: otp_login.VerifyLoginOTP, response: Response, http_request: Request):
+async def verify_phone_pilot(request: phone_pilot.PhoneVerifyRequest, response: Response, http_request: Request):
     response.headers["Cache-Control"]="no-store, private"
     direct=None
     if getattr(http_request.app.state,"staging_login_only",False):
         direct=phone_pilot.direct_run()
-        if direct is None:raise HTTPException(403,"Private phone sign-in unavailable")
+        if direct is None or request.activation_id!=phone_pilot.activation_id(direct) or not request.client_request_id:raise HTTPException(403,"Private phone sign-in unavailable")
         try:await phone_pilot.consume_direct_attempt(db,direct,"verify",http_request.client.host if http_request.client else "unknown")
         except HTTPException:raise
         except Exception:raise HTTPException(503,"Sign-in unavailable")
@@ -264,8 +266,17 @@ async def create_category(
         "service_count": 0,
         "created_at": datetime.now(timezone.utc).isoformat()
     }
-    result = await db.categories.insert_one(category_dict)
+    try:
+        result = await service_categories.insert_admin_category(db, category_dict)
+    except service_categories.CategoryNameConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return ServiceCategoryResponse(id=str(result.inserted_id), **category_data.dict())
+
+@api_router.post("/admin/categories/home-service-preset")
+async def add_home_service_preset(current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != UserRole.ADMIN:
+        raise HTTPException(status_code=403, detail="Admin access required")
+    return await service_categories.install_home_categories(db)
 
 @api_router.get("/categories", response_model=List[ServiceCategoryResponse])
 async def get_categories():
@@ -373,7 +384,7 @@ async def get_my_services(current_user: dict = Depends(get_current_user)):
     return result
 
 def booking_customer_view(b):
-    fields = {k:v for k,v in b.items() if k not in ("_id", "assignment_audit", "assignment_service_snapshot", "assignment_version", "cash_provider_report", "cash_customer_acknowledgement", "cash_admin_reconciliation", "customer_job_pin", "provider_live_session", "provider_live_location", "provider_location", "tracking_last_started_at", "tracking_last_sample_at", "location_consent_epoch", "provider_work_epoch")}
+    fields = {k:v for k,v in b.items() if k not in ("_id", "assignment_audit", "assignment_service_snapshot", "assignment_version", "cash_provider_report", "cash_customer_acknowledgement", "cash_admin_reconciliation", "customer_job_pin", "provider_live_session", "provider_live_location", "provider_location", "tracking_last_started_at", "tracking_last_sample_at", "location_consent_epoch", "provider_work_epoch", "commission_snapshot", "commission_breakdown")} 
     fields["dispatch_state"] = booking_dispatch.display_state(b)
     for key in ("dispatch_offers","dispatch_scope","dispatch_request_fingerprint","dispatch_credit_state","dispatch_slot_start","dispatch_slot_end","dispatch_expires_at"):
         fields.pop(key,None)
@@ -451,7 +462,7 @@ async def create_booking(
         cash_fields = cash_booking.creation_fields(service["price"])
 
     has_active_subscription = await db.subscriptions.find_one({
-        "user_id": current_user["sub"], "is_active": True,
+        "user_id": current_user["sub"], "plan_type":{"$in":["monthly","yearly"]}, "is_active": True,
         "end_date": {"$gte": datetime.now(timezone.utc).isoformat()}
     })
     await provider_access.require_active_approved(db,service["provider_id"],customer_context=True)
@@ -478,6 +489,7 @@ async def create_booking(
         "assignment_service_snapshot": assignment_scope,
         "assignment_version": 0,
         **cash_fields,
+        **commission.snapshot_fields(service["price"]),
         "price": service["price"],
         "tracking_reference": "EP-" + secrets.token_hex(6).upper(),
         "timeline": [{"status": "pending", "at": datetime.now(timezone.utc).isoformat()}],
@@ -509,6 +521,10 @@ async def get_provider_bookings(response: Response, current_user: dict = Depends
     bookings = await db.bookings.find({"provider_id": current_user["sub"]}).to_list(100)
     result=[]
     for b in bookings:
+        latest=await db.bookings.find_one({"_id":b["_id"],"provider_id":current_user["sub"]})
+        if latest is None:continue
+        b=latest
+        share=commission.breakdown(b)
         # A partner denied operations may still view an amount/reference/status
         # and submit a statement for an already-completed cash obligation.
         # Never expose customer identity, address, notes, or coordinates.
@@ -520,11 +536,11 @@ async def get_provider_bookings(response: Response, current_user: dict = Depends
                 "timeline":[{k:event[k] for k in ("status","at") if k in event} for event in (b.get("timeline") or []) if isinstance(event,dict)],
                 "customer_job_pin":None,"provider_live_location":None,"provider_location":None,
                 "foreground_tracking_allowed":False,"location_sharing_blocked":True,
-                "provider_work_allowed":False,"provider_access_restricted":True,"assigned_provider_available":False}))
+                "provider_work_allowed":False,"provider_access_restricted":True,"assigned_provider_available":False,"commission_breakdown":share}))
             continue
         result.append(booking_customer_view(b).model_copy(update={
             **tracking,"provider_work_allowed":b["status"] in provider_access.ACTIVE_JOB_STATES and not (b["status"]=="pending" and await account_deletion.pending(db,current_user["sub"])),
-            "provider_access_restricted":False,"assigned_provider_available":True}))
+            "provider_access_restricted":False,"assigned_provider_available":True,"commission_breakdown":share}))
     return result
 
 @api_router.patch("/bookings/{booking_id}/status")
@@ -658,6 +674,7 @@ async def admin_bookings(user: dict = Depends(get_current_user)):
              "dispatch_preference": b.get("dispatch_preference","selected_provider"), "dispatch_state": booking_dispatch.display_state(b),
              "status": b["status"], "payment_status": b.get("payment_status", "unpaid"), "payment_mode": b.get("payment_mode"), "price": b.get("price"),
              "cash_expected_amount_paise": b.get("cash_expected_amount_paise"),
+             "commission_breakdown": commission.breakdown(b),
              "scheduled_date": b["scheduled_date"], "provider_id": b.get("provider_id"),
              "assignment_version": b.get("assignment_version", 0),
              "allow_partner_reassignment": b.get("allow_partner_reassignment") is True,
@@ -732,41 +749,9 @@ async def create_payment_order(
 ):
     if cashfree_live.production_context():
         raise HTTPException(403,"Legacy sandbox payments are disabled in production")
-    if not razorpay_client:
-        raise HTTPException(status_code=503, detail="Payments are not configured")
-    if current_user["role"] != UserRole.CUSTOMER or payment_data.purpose != "subscription" or payment_data.amount not in PLAN_AMOUNTS.values():
-        raise HTTPException(status_code=400, detail="Select a valid subscription plan")
-    await account_deletion.ensure_no_pending_request(db, current_user["sub"])
-    try:
-        order_data = {
-            "amount": payment_data.amount,
-            "currency": payment_data.currency,
-            "payment_capture": 1
-        }
-        razorpay_order = razorpay_client.order.create(order_data)
-        
-        payment_dict = {
-            "user_id": current_user["sub"],
-            "order_id": razorpay_order["id"],
-            "amount": payment_data.amount,
-            "currency": payment_data.currency,
-            "status": PaymentStatus.CREATED,
-            "purpose": payment_data.purpose,
-            "reference_id": payment_data.reference_id,
-            "created_at": datetime.now(timezone.utc).isoformat()
-        }
-        
-        await db.payments.insert_one(payment_dict)
-        
-        return {
-            "order_id": razorpay_order["id"],
-            "amount": razorpay_order["amount"],
-            "currency": razorpay_order["currency"],
-            "key_id": razorpay_key_id
-        }
-    except Exception as e:
-        logger.error(f"Payment order creation failed: {e}")
-        raise HTTPException(status_code=500, detail="Payment order creation failed")
+    if current_user.get("role")==UserRole.CUSTOMER:
+        await account_deletion.ensure_no_pending_request(db,current_user["sub"])
+    raise HTTPException(403,"Legacy subscription checkout retired; use the membership catalogue")
 
 @api_router.post("/payments/verify")
 async def verify_payment(payment: PaymentVerify, current_user: dict = Depends(get_current_user)):
@@ -828,7 +813,7 @@ async def create_subscription(subscription_data: SubscriptionCreate, current_use
 async def get_my_subscription(current_user: dict = Depends(get_current_user)):
     if cashfree_live.production_context():
         return None
-    subscription = await db.subscriptions.find_one({"user_id": current_user["sub"], "is_active": True, "end_date": {"$gte": datetime.now(timezone.utc).isoformat()}}, sort=[("end_date", -1)])
+    subscription = await db.subscriptions.find_one({"user_id": current_user["sub"], "plan_type":{"$in":["monthly","yearly"]}, "is_active": True, "end_date": {"$gte": datetime.now(timezone.utc).isoformat()}}, sort=[("end_date", -1)])
     if subscription:
         return SubscriptionResponse(id=str(subscription["_id"]), **{k:v for k,v in subscription.items() if k!="_id"})
     return None
@@ -868,7 +853,10 @@ async def update_provider_status(
             # Do not restore stale location or work permission on approval.
             await provider_access.fence_existing_work(db,user_id)
             await booking_tracking.revoke_account(db,user_id)
-    updated=await db.provider_profiles.update_one({"user_id":user_id,"status":profile.get("status")},{"$set":{"status":status}})
+    status_fields={"status":status}
+    if profile.get("status")!=status:
+        status_fields["status_transition_at"]=datetime.now(timezone.utc).isoformat()
+    updated=await db.provider_profiles.update_one({"user_id":user_id,"status":profile.get("status")},{"$set":status_fields})
     if not updated.matched_count:raise HTTPException(409,"Partner approval changed; refresh and retry")
     if status!=ProviderStatus.APPROVED:
         # Approval status already denies work/coordinate read/write. Fence
@@ -923,7 +911,8 @@ async def get_admin_stats(current_user: dict = Depends(get_current_user)):
         "production_gross_confirmed":live_summary["gross_confirmed"],
         "production_gross_confirmed_order_count":live_summary["gross_confirmed_order_count"],
         "production_paid_review_count":live_summary["paid_review_count"],
-        "production_payment_mismatch_count":live_summary["payment_mismatch_count"]
+        "production_payment_mismatch_count":live_summary["payment_mismatch_count"],
+        "commission_projection":await commission.summary(db)
     }
 
 @api_router.get("/provider/earnings")
@@ -945,7 +934,8 @@ async def get_provider_earnings(current_user: dict = Depends(get_current_user)):
         "settlement_verified": False,
         "completed_jobs": completed_bookings,
         "rating": provider.get("rating", 0),
-        "total_reviews": len(reviews)
+        "total_reviews": len(reviews),
+        "commission_projection":await commission.summary(db,current_user["sub"])
     }
 
 @api_router.get("/")
@@ -961,7 +951,7 @@ async def cashfree_config():
             await cashfree_live.assert_live_database(db,config)
         except HTTPException: mode="disabled"
     elif mode=="sandbox" and not cashfree_sandbox.configured(): mode="disabled"
-    response={"mode":mode,"booking":mode=="sandbox" or (mode=="production" and cashfree_live.new_checkouts_enabled()),"subscription":mode=="sandbox"}
+    response={"mode":mode,"booking":mode=="sandbox" or (mode=="production" and cashfree_live.new_checkouts_enabled()),"subscription":mode=="sandbox" and membership.sandbox_enabled()}
     if mode=="production":
         response.update({"terms_url":config.terms_url,"refund_policy_url":config.refund_policy_url,"policy_version":config.policy_version,"public_origin":config.public_origin})
     return response
@@ -1041,7 +1031,7 @@ async def cashfree_pending(user: dict = Depends(get_current_user)):
     records=await db.cashfree_orders.find({"user_id":user["sub"],"status":{"$in":["created","paid_verified","fulfilling","paid_pending_review","payment_mismatch_review"]}}).sort("created_at",-1).to_list(50)
     available=set(await account_deletion.eligible_provider_ids(db,[r.get("booking",{}).get("provider_id") for r in records if r.get("booking",{}).get("provider_id")]))
     can_start=not await account_deletion.pending(db,user["sub"])
-    return [{"order_id":r["_id"],"kind":r["kind"],"amount_paise":r["amount_paise"],"label":r.get("booking",{}).get("service_title") or r.get("plan"),"has_session":bool(r.get("session")),"can_check":bool(r.get("session") or r["status"] in ("paid_verified","fulfilling","paid_pending_review","payment_mismatch_review")),"mode":"sandbox","status":r["status"],"can_resume":bool(r["status"]=="created" and can_start and (r["kind"]!="booking" or r.get("booking",{}).get("provider_id") in available))} for r in records]
+    return [{"order_id":r["_id"],"kind":r["kind"],"amount_paise":r["amount_paise"],"label":r.get("booking",{}).get("service_title") or r.get("plan"),"has_session":bool(r.get("session")),"can_check":bool(r.get("session") or r["status"] in ("paid_verified","fulfilling","paid_pending_review","payment_mismatch_review")),"mode":"sandbox","status":r["status"],"can_resume":bool(r["status"]=="created" and can_start and ((r["kind"]=="subscription" and r.get("plan") in membership.PLAN_AMOUNTS and membership.sandbox_enabled()) or (r["kind"]=="booking" and r.get("booking",{}).get("provider_id") in available)))} for r in records]
 
 @api_router.post("/cashfree/checkout/{order_id}/resume")
 async def cashfree_resume(order_id: str,request: Request,user: dict=Depends(get_current_user)):
@@ -1061,6 +1051,12 @@ account_deletion.install(api_router, lambda: db, get_current_user, verify_passwo
 api_router.include_router(booking_tracking.create_router(lambda: db, get_current_user, document_id))
 import booking_notifications
 booking_notifications.install(api_router, lambda: db, get_current_user)
+import membership
+membership.install(api_router, lambda: db, get_current_user)
+import loyalty_rewards
+api_router.include_router(loyalty_rewards.create_router(lambda: db, get_current_user))
+import coupon_quotes
+coupon_quotes.install(api_router,lambda:db,get_current_user,document_id)
 booking_dispatch.install(api_router,lambda:db,get_current_user)
 app.include_router(api_router)
 
@@ -1078,6 +1074,7 @@ async def startup_event():
         await db.staging_login_limits.create_index("expires_at",expireAfterSeconds=0)
     await booking_tracking.ensure_tracking_indexes(db)
     await booking_notifications.ensure_indexes(db)
+    await membership.ensure_indexes(db)
     await db.users.create_index("email", unique=True)
     await db.account_deletion_requests.create_index([("status", 1), ("requested_at", 1)])
     await db.account_deletion_reauth_limits.create_index("expires_at", expireAfterSeconds=0)
@@ -1179,7 +1176,8 @@ async def startup_event():
             cat["service_count"] = 0
             cat["created_at"] = datetime.now(timezone.utc).isoformat()
         await db.categories.insert_many(categories)
-        logger.info("All 12 service categories created")
+        await service_categories.install_home_categories(db)
+        logger.info("Starter category catalogue created; no service listings added")
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
@@ -1203,7 +1201,7 @@ if os.getenv("STAGING_MODE") == "1":
         return await get_current_user(claims)
     # This private staging deployment uses direct existing-account login.
     # All other environments retain their existing route access behavior.
-    install_staging_gate(app, login_only=True, authorize=authorize_staging_token, direct_pilot_enabled=phone_pilot.direct_enabled)
+    install_staging_gate(app, login_only=True, authorize=authorize_staging_token, direct_pilot_enabled=phone_pilot.direct_activation)
 
 frontend_build = os.getenv("FRONTEND_BUILD_DIR")
 if frontend_build:

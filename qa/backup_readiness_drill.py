@@ -20,7 +20,7 @@ from pymongo.errors import DuplicateKeyError
 COLLECTIONS = (
     'users', 'provider_profiles', 'categories', 'services', 'bookings',
     'reviews', 'subscriptions', 'payments', 'cashfree_orders', 'cashfree_live_orders',
-    'account_deletion_requests',
+    'account_deletion_requests', 'loyalty_reward_ledgers',
 )
 EPHEMERAL = ('otp_challenges', 'otp_limits', 'account_deletion_reauth_limits', 'booking_tracking_points', 'booking_job_pins', 'notification_reads', 'staging_login_limits')
 LOCATION_PRIVATE = {'provider_location','customer_job_pin','provider_live_location','provider_live_session','tracking_last_sample_at','tracking_last_started_at','location_consent_epoch'}
@@ -29,7 +29,7 @@ RELEASE_CONTROLS = ('payment_release_metadata',)
 EXCLUDED = EPHEMERAL + RELEASE_CONTROLS
 SOURCE = 'endless_path_fictional_backup_source'
 TARGET = 'endless_path_fictional_backup_restore'
-FORMAT = 'endless-path-fictional-combined-drill-v4-no-location-or-payment-session'
+FORMAT = 'endless-path-fictional-combined-drill-v5-loyalty-no-location-or-payment-session'
 MAX_ARCHIVE_ENTRY = 4 * 1024 * 1024
 
 
@@ -220,6 +220,19 @@ def validate_references(records):
                 for key,valid in (('customer_id',users),('provider_id',users),('service_id',services)):
                     require(row['booking'],key,valid,optional=True)
     for row in records['account_deletion_requests']:require(row,'_id',users)
+    bookings_by_id={str(b["_id"]):b for b in records['bookings']}
+    for ledger in records['loyalty_reward_ledgers']:
+        require(ledger,'_id',users)
+        used=set()
+        for reward in ledger.get('rewards',[]):
+            refs=[str(i) for i in reward['booking_ids']]
+            if (len(refs)!=6 or len(set(refs))!=6 or set(refs)&used
+                    or reward.get('amount_paise') not in (500,1000,2000)
+                    or reward.get('status') not in ('issued','payout_pending')
+                    or any(b not in bookings_by_id or str(bookings_by_id[b].get('customer_id'))!=str(ledger['_id']) for b in refs)):
+                raise ValueError("Invalid or orphaned reward ledger fixture")
+            used.update(refs)
+
 
 
 

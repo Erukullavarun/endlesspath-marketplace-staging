@@ -79,3 +79,15 @@ test('logout event immediately invalidates in-flight response and stops polling'
   const calls=axios.get.mock.calls.length;
   await tick();expect(axios.get.mock.calls.length).toBe(calls);
 });
+test('admin bell uses own inbox and opens admin bookings',async()=>{
+  axios.get.mockResolvedValueOnce(data([])).mockResolvedValue(data([row('admin-order','New booking request received')]));
+  await act(async()=>root.render(<BookingNotifications key="admin:1" role="admin"/>));
+  await tick();
+  expect(btn().getAttribute('aria-label')).toBe('Notifications, 1 unread');
+  expect(toast.info).toHaveBeenCalledWith('New booking request received');
+  await act(async()=>btn().click());
+  expect(container.textContent).toContain('New booking request received');
+  expect(container.querySelector('a').getAttribute('href')).toBe('/admin/bookings');
+  await act(async()=>window.dispatchEvent(new Event('endlesspath:logout')));
+  expect(btn().getAttribute('aria-label')).toBe('Notifications, 0 unread');
+});

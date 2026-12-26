@@ -107,7 +107,8 @@ def test_payment_verification_mock(qa):
 
 def test_payment_order_mock(qa):
     r=qa.c.post("/api/payments/create-order",headers=h(qa.token("customer")),json={"amount":9900,"currency":"INR","purpose":"subscription"})
-    assert r.status_code==200 and r.json()["order_id"]=="local-test-order"
+    assert r.status_code==403
+    assert server.razorpay_client.order.create.call_count==0
     assert qa.c.get("/api/subscriptions/me",headers=h(qa.token("customer"))).json() is None
 
 def test_active_subscription_visible(qa):

@@ -25,6 +25,7 @@ from pymongo.errors import DuplicateKeyError
 from cashfree_sandbox import paise
 from account_deletion import ensure_no_pending_request, pending, eligible_provider_ids
 import provider_access
+import commission
 
 PRODUCTION_BASE = 'https://api.cashfree.com/pg'
 API_VERSION = '2025-01-01'
@@ -242,7 +243,9 @@ def _result(record, status):
     if status == 'paid':
         result['reference_id'] = str(record['reference'])
     if status == 'review':
-        result['detail'] = 'Payment verified; booking requires support review. Do not pay again.'
+        result['detail'] = ('Payment record needs manual review; payment is not confirmed. Do not pay again.'
+                            if record.get('status') == 'payment_mismatch_review' else
+                            'Payment verified; booking requires support review. Do not pay again.')
     return result
 
 
@@ -286,7 +289,7 @@ async def create_checkout(db, gateway, config, data, user):
                     'provider_id':service['provider_id'], 'provider_name':service['provider_name'],
                     'service_id':str(service['_id']), 'service_title':service['title'],
                     'scheduled_date':dt.isoformat(), 'notes':data.notes, 'service_address':data.service_address,
-                    'price':amount/100, 'tracking_reference':'EP-'+secrets.token_hex(6).upper()},
+                    **commission.snapshot_fields(amount/100), 'price':amount/100, 'tracking_reference':'EP-'+secrets.token_hex(6).upper()},
                   'customer_details': {'customer_id':user['sub'], 'customer_name':customer['full_name'],
                     'customer_email':customer['email'], 'customer_phone':customer['phone']}}
         try:
@@ -368,7 +371,7 @@ async def confirm_checkout(db, gateway, key, user_id):
         raise HTTPException(404,'Checkout not found')
     if record['status']=='fulfilled':
         return _result(record,'paid')
-    if record['status']=='paid_pending_review':
+    if record['status'] in ('paid_pending_review','payment_mismatch_review'):
         return _result(record,'review')
     if record['status'] in ('paid_verified','fulfilling'):
         return await _finish_verified(db,record)
@@ -376,24 +379,36 @@ async def confirm_checkout(db, gateway, key, user_id):
         raise HTTPException(503,'Order session is still being prepared; retry original checkout')
     remote=await gateway.get_order(key)
     if remote.get('order_id')!=key or _cf_id(remote.get('cf_order_id'))!=record['cf_order_id']:
-        raise HTTPException(409,'Payment order identity needs review')
+        await coll.update_one({**scope,'status':{'$in':['created','closed']}},
+                              {'$set':{'status':'payment_mismatch_review','reconciliation_issue':'order_identity_mismatch'}})
+        raise HTTPException(409,'Payment order identity needs review; do not pay again')
     if remote.get('order_status') in ('EXPIRED','TERMINATED'):
         await coll.update_one({**scope,'status':'created'},{'$set':{'status':'closed'}})
-        return _result(record,'expired')
+        record=await coll.find_one(scope)
+        if record['status'] in ('paid_verified','fulfilling'):
+            return await _finish_verified(db,record)
+        status='paid' if record['status']=='fulfilled' else 'review' if record['status'] in ('paid_pending_review','payment_mismatch_review') else 'expired'
+        return _result(record,status)
     if remote.get('order_status')!='PAID':
-        return _result(record,'pending')
+        return _result(record,'expired' if record['status']=='closed' else 'pending')
     try:
         amount_ok=remote.get('order_currency')=='INR' and paise(remote.get('order_amount'))==record['amount_paise']
     except HTTPException:
         amount_ok=False
     if not amount_ok:
-        await coll.update_one({**scope,'status':{'$in':['created','closed','payment_mismatch_review']}},
+        await coll.update_one({**scope,'status':{'$in':['created','closed']}},
                               {'$set':{'status':'payment_mismatch_review','reconciliation_issue':'amount_or_currency_mismatch'}})
         raise HTTPException(409,'Payment amount or currency needs manual review; do not pay again')
-    await coll.update_one({**scope,'status':{'$in':['created','closed','payment_mismatch_review']}},
-                          {'$set':{'status':'paid_verified','verified_paid_at':now().isoformat(),
-                                   'settlement_status':'not_reconciled'}})
+    stamp={'verified_paid_at':now().isoformat(),'settlement_status':'not_reconciled'}
+    # Once a checkout has closed, a late capture must preserve the financial
+    # obligation without silently creating a new booking after the customer saw expiry.
+    # Compare-and-set keeps concurrently verified and review-held orders authoritative.
+    await coll.update_one({**scope,'status':'created'},
+                          {'$set':{'status':'paid_verified',**stamp}})
+    await coll.update_one({**scope,'status':'closed'},
+                          {'$set':{'status':'paid_pending_review','reconciliation_issue':'late_capture_after_expiry',**stamp}})
     record=await coll.find_one(scope)
+    if record['status']=='payment_mismatch_review':return _result(record,'review')
     return await _finish_verified(db,record)
 
 

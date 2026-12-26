@@ -266,3 +266,28 @@ def test_changed_merchant_identity_requires_fresh_release_verification(prod,monk
     assert prod.c.get('/api/cashfree/config').json()['mode']=='disabled'
     assert prod.c.post('/api/cashfree/checkout',headers=headers(prod,'customer'),json=order_payload(prod)).status_code==503
     assert prod.create_mock.await_count==0
+
+
+@pytest.mark.parametrize('mismatch',[remote('unused',amount=99),remote('unused',cf='99999999')])
+def test_manual_review_never_auto_fulfills_on_later_matching_gateway_response(prod,mismatch):
+    key=start(prod)['order_id'];prod.get_mock.return_value={**mismatch,'order_id':key}
+    assert confirm(prod,key).status_code==409
+    prod.get_mock.return_value=remote(key)
+    assert confirm(prod,key).json()['status']=='review'
+    raw,hdr=signed(key);assert post_hook(prod,raw,hdr).json()['status']=='review'
+    assert prod.get_mock.await_count==1
+    row=run(prod.db.cashfree_live_orders.find_one({'_id':key}))
+    assert row['status']=='payment_mismatch_review' and 'verified_paid_at' not in row
+    assert run(prod.db.bookings.count_documents({'payment_order_id':key}))==0
+
+def test_late_verified_capture_after_expiry_stays_for_support_review(prod):
+    key=start(prod)['order_id'];prod.get_mock.return_value=remote(key,status='EXPIRED')
+    assert confirm(prod,key).json()['status']=='expired'
+    prod.get_mock.return_value=remote(key)
+    assert confirm(prod,key).json()['status']=='review'
+    raw,hdr=signed(key);assert post_hook(prod,raw,hdr).json()['status']=='review'
+    row=run(prod.db.cashfree_live_orders.find_one({'_id':key}))
+    assert row['status']=='paid_pending_review' and row['settlement_status']=='not_reconciled' and row['verified_paid_at']
+    assert run(prod.db.bookings.count_documents({'payment_order_id':key}))==0
+    assert prod.get_mock.await_count==2
+    assert prod.c.get('/api/cashfree/checkouts',headers=headers(prod,'customer')).json()[0]['can_resume'] is False

@@ -137,3 +137,38 @@ test('failed customer booking fetch reports unavailable rather than fabricating 
   expect(div.querySelector('[data-testid="dashboard-total-bookings"]').textContent).toBe('—');
   expect(div.textContent).not.toContain('No bookings yet');
 });
+
+const membershipPlans=[
+ {plan_type:'basic',name:'Basic',amount_paise:0,duration_months:null,normal_booking:true,elite_rewards:false},
+ {plan_type:'advance',name:'Advance',amount_paise:29900,duration_months:6,normal_booking:true,elite_rewards:false},
+ {plan_type:'elite',name:'Elite',amount_paise:59900,duration_months:6,normal_booking:true,elite_rewards:true}
+];
+function mockMembership(active=null,enabled=false){
+ const membership={plans:membershipPlans,active,current_plan:active?.plan_type||'basic',sandbox_checkout_enabled:enabled,live_checkout_enabled:false,auto_renew:false};
+ localStorage.setItem('token','fictional-test-token');
+ axios.get.mockImplementation(url=>Promise.resolve({data:url.endsWith('/auth/me')?fakeUser:url.endsWith('/bookings/customer/me')||url.endsWith('/cashfree/checkouts')?[]:url.endsWith('/cashfree/config')?{mode:'sandbox',booking:true,subscription:enabled}:url.endsWith('/memberships')?membership:null}));
+}
+test('authoritative membership cards display Free, 299, 599 six months and disable real checkout',async()=>{
+ const {CustomerDashboard}=require('./pages/Customer');mockMembership();
+ await render(<CustomerDashboard/>);
+ expect(div.querySelector('[data-testid="membership-basic"]').textContent).toContain('Free');
+ expect(div.querySelector('[data-testid="membership-basic"] a').getAttribute('href')).toBe('/services');
+ expect(div.querySelector('[data-testid="membership-advance"]').textContent).toContain('₹299');
+ expect(div.querySelector('[data-testid="membership-elite"]').textContent).toContain('₹599');
+ expect(div.querySelector('[data-testid="membership-elite"]').textContent).toContain('six-service scratch reward');
+ expect(div.querySelector('[data-testid="membership-advance"]').textContent).not.toContain('scratch reward');
+ expect(div.querySelector('[data-testid="membership-buy-advance"]').disabled).toBe(true);
+ expect(div.querySelector('[data-testid="membership-buy-elite"]').disabled).toBe(true);
+ expect(div.textContent).not.toContain('Unlimited bookings');
+ expect(axios.post).not.toHaveBeenCalled();
+});
+test('server verified test membership displays validity without auto-renew or repeat purchase',async()=>{
+ const {CustomerDashboard}=require('./pages/Customer');mockMembership({plan_type:'elite',origin:'cashfree_sandbox',start_date:'2026-12-26T00:00:00Z',end_date:'2027-06-26T00:00:00Z'},true);
+ await render(<CustomerDashboard/>);
+ expect(div.querySelector('[data-testid="active-membership"]').textContent).toContain('Sandbox payment confirmed');
+ expect(div.querySelector('[data-testid="active-membership"]').textContent).toContain('No automatic renewal');
+ expect(div.querySelector('[data-testid="membership-buy-elite"]').disabled).toBe(true);
+ expect(div.querySelector('[data-testid="membership-buy-advance"]').disabled).toBe(true);
+ expect(axios.post).toHaveBeenCalledTimes(1);
+ expect(axios.post.mock.calls[0][0]).toBe('/api/loyalty/milestones/sync');
+});

@@ -21,7 +21,7 @@ def test_exact_document_and_index_restore(sample):
     target = fresh()
     restore(archive, target)
     verify(source, target, manifest)
-    assert len(target.list_collection_names()) == 11
+    assert len(target.list_collection_names()) == 12
     assert sum(target[name].count_documents({}) for name in COLLECTIONS) == 13
 
 def test_index_constraints_preserved(sample):

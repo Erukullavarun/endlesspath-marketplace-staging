@@ -38,3 +38,103 @@ test('a pending consented send cannot be duplicated by repeated submit',async()=
  await submit();await submit();expect(axios.post).toHaveBeenCalledTimes(1);expect(el('login-submit-btn').disabled).toBe(true);
  await act(async()=>resolve(ack()));expect(el('login-otp-input')).toBeTruthy();expect(localStorage.getItem('token')).toBeNull();
 });
+
+const activation='1'.repeat(64),newActivation='2'.repeat(64),storageKey='endlesspath:phone-pilot-browser-seed-v1';
+const browserCrypto=require('crypto').webcrypto;
+const textEncoder=require('util').TextEncoder;
+async function renderDirect(which=activation){
+  axios.get.mockResolvedValue({data:{enabled:true,login_only:true,activation_id:which}});
+  await act(async()=>root.render(<AuthProvider><Probe/></AuthProvider>));
+}
+async function remountDirect(which=activation){
+  await act(async()=>root.unmount());
+  root=createRoot(div);
+  await renderDirect(which);
+}
+async function settle(predicate){
+  for(let i=0;i<80;i++){if(predicate())return;await act(async()=>new Promise(resolve=>setTimeout(resolve,10)));}
+  expect(predicate()).toBe(true);
+}
+async function enterPhone(phone='9000000000'){
+  await type(el('phone-pilot-mobile'),phone);
+  if(!el('phone-pilot-consent').checked)await act(async()=>el('phone-pilot-consent').click());
+}
+async function directBegin(phone='9000000000'){
+  await enterPhone(phone);
+  axios.post.mockResolvedValueOnce(ack());
+  await submit();
+  await settle(()=>Boolean(el('login-otp-input')));
+  return axios.post.mock.calls[axios.post.mock.calls.length-1][1];
+}
+
+describe('direct pilot browser-bound retry',()=>{
+  let previousCrypto,previousEncoder;
+  beforeEach(()=>{
+    previousCrypto=Object.getOwnPropertyDescriptor(window,'crypto');
+    previousEncoder=global.TextEncoder;
+    Object.defineProperty(window,'crypto',{configurable:true,value:browserCrypto});
+    global.TextEncoder=textEncoder;
+  });
+  afterEach(()=>{
+    if(previousCrypto)Object.defineProperty(window,'crypto',previousCrypto);
+    else delete window.crypto;
+    global.TextEncoder=previousEncoder;
+  });
+  test('same browser re-entry after restart preserves key and verification includes same client',async()=>{
+    await renderDirect();
+    const first=await directBegin();
+    expect(first.activation_id).toBe(activation);
+    expect(first.client_request_id).toMatch(/^[0-9a-f]{64}$/);
+    const stored=localStorage.getItem(storageKey);
+    expect(stored).not.toContain('9000000000');
+    expect(stored).not.toContain(ch);
+    expect(Object.keys(JSON.parse(stored)).sort()).toEqual(['activation','seed']);
+    expect(el('login-otp-input')).toBeTruthy();
+    await remountDirect();
+    expect(axios.post).toHaveBeenCalledTimes(1); // Never auto-send on reload.
+    const second=await directBegin('+9190000-00000');
+    expect(second.client_request_id).toBe(first.client_request_id);
+    axios.post.mockResolvedValueOnce({data:{access_token:'fictional-direct-session',user:mockUser}});
+    await type(el('login-otp-input'),'123456');await submit();
+    await settle(()=>localStorage.getItem('token')==='fictional-direct-session');
+    expect(axios.post).toHaveBeenLastCalledWith('/api/auth/phone-pilot/verify',{challenge_id:ch,code:'123456',activation_id:activation,client_request_id:first.client_request_id});
+  });
+  test('network failure then manual retry preserves key with no automatic request',async()=>{
+    await renderDirect();await enterPhone();
+    axios.post.mockRejectedValueOnce(new Error('simulated lost network response'));
+    await submit();await settle(()=>!el('login-submit-btn').disabled);
+    expect(axios.post).toHaveBeenCalledTimes(1);
+    const before=axios.post.mock.calls[0][1];
+    axios.post.mockResolvedValueOnce(ack());await submit();await settle(()=>Boolean(el('login-otp-input')));
+    const after=axios.post.mock.calls[1][1];
+    expect(before.client_request_id).toBe(after.client_request_id);
+    expect(before.activation_id).toBe(after.activation_id);
+  });
+  test('other input, new activation, or distinct browser seed derive different keys',async()=>{
+    await renderDirect();const first=await directBegin();
+    await remountDirect();const otherInput=await directBegin('8000000000');
+    expect(first.client_request_id).not.toBe(otherInput.client_request_id);
+    await remountDirect(newActivation);const otherRun=await directBegin();
+    expect(first.client_request_id).not.toBe(otherRun.client_request_id);
+    expect(otherRun.activation_id).toBe(newActivation);
+    localStorage.removeItem(storageKey);
+    await remountDirect(newActivation);const otherBrowser=await directBegin();
+    expect(otherBrowser.client_request_id).not.toBe(otherRun.client_request_id);
+  });
+  test('partially upgraded login-only server cannot trigger unrecoverable SMS',async()=>{
+    axios.get.mockResolvedValue({data:{enabled:true,login_only:true}});
+    await act(async()=>root.render(<AuthProvider><Probe/></AuthProvider>));
+    expect(el('phone-pilot-tab')).toBeNull();
+    expect(el('login-email-input')).toBeTruthy();
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+  test('parallel clicks during browser crypto and network pending make one begin',async()=>{
+    await renderDirect();await enterPhone();
+    let finish;axios.post.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+    await submit();await submit();await settle(()=>axios.post.mock.calls.length===1);
+    expect(el('login-submit-btn').disabled).toBe(true);
+    await act(async()=>finish(ack()));
+    await settle(()=>Boolean(el('login-otp-input')));
+    expect(axios.post).toHaveBeenCalledTimes(1);
+  });
+});

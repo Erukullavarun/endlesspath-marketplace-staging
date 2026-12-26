@@ -86,7 +86,7 @@ export const Navbar = () => {
             <img src="/brand/endless-path-wordmark.svg" alt="Endless Path" width="172" height="44" className="max-w-[45vw] h-auto" />
           </Link>
 
-          {user&&['customer','provider'].includes(user.role)&&<BookingNotifications key={user.role+':'+user.id} role={user.role}/>}
+          {user&&['customer','provider','admin'].includes(user.role)&&<BookingNotifications key={user.role+':'+user.id} role={user.role}/>}
           {!user?<Link to="/account-deletion" data-testid="mobile-account-deletion-link" className="lg:hidden text-xs text-slate-300 underline text-right max-w-[92px]">Account deletion</Link>:<div className="lg:hidden relative shrink-0" data-testid="mobile-account-menu" onKeyDown={event=>{if(event.key==='Escape'){setAccountOpen(false);event.currentTarget.querySelector('button')?.focus();}}}>
             <button type="button" aria-label="Account options" aria-expanded={accountOpen} aria-controls="mobile-account-options" data-testid="mobile-account-toggle" onClick={()=>setAccountOpen(value=>!value)} className={`min-h-[44px] min-w-[44px] flex items-center justify-center gap-1 rounded-lg border ${isMarket?'border-slate-300 text-slate-800 bg-white':'border-slate-700 text-slate-100 bg-slate-900'}`}>
               <User size={20} aria-hidden="true"/><ChevronDown size={14} aria-hidden="true"/>

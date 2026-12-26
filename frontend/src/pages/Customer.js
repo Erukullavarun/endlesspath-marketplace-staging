@@ -6,6 +6,7 @@ import {newCashfreeCheckout,getCashfreeConfig,disabledCashfree} from '../lib/cas
 import {PendingCheckouts} from '../components/PendingCheckouts';
 import {BookingTimeline,useBookingFeed,statusLabel} from '../components/BookingTracking';
 import {CashBookingRecord} from '../components/CashBookingRecord';
+import {EliteRewards} from '../components/EliteRewards';
 import {partnerUnavailable} from '../lib/partnerAccess';
 import {CustomerJobPin} from '../components/LiveBookingLocation';
 import { dispatchStateLabel,bookingProviderLabel,matchedBooking } from '../lib/matchedDispatch';
@@ -15,7 +16,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 
 export const CustomerDashboard = () => {
   const { user, refetchUser } = useAuth();
-  const [subscription, setSubscription] = useState(null);
+  const [membership, setMembership] = useState(null);
+  const [membershipError,setMembershipError]=useState(false);
   const [bookingSnapshot, setBookingSnapshot] = useState(null);
   const [bookingsError, setBookingsError] = useState(false);
   const recentBookings = (bookingSnapshot || []).slice().sort((a,b) => String(b.created_at || '').localeCompare(String(a.created_at || ''))).slice(0,5);
@@ -28,14 +30,19 @@ export const CustomerDashboard = () => {
   useEffect(() => {
     fetchSubscription();
     fetchRecentBookings();
+    const refreshMembership=()=>{if(document.visibilityState!=='hidden')fetchSubscription();};
+    const timer=setInterval(refreshMembership,30000);
+    document.addEventListener('visibilitychange',refreshMembership);
+    return()=>{clearInterval(timer);document.removeEventListener('visibilitychange',refreshMembership);};
   }, []);
 
   const fetchSubscription = async () => {
     try {
-      const response = await axios.get(`${API}/subscriptions/me`);
-      setSubscription(response.data);
+      const response = await axios.get(`${API}/memberships`);
+      if(!Array.isArray(response.data?.plans)||!response.data.plans.length)throw new Error("Invalid membership response");
+      setMembership(response.data);setMembershipError(false);
     } catch (error) {
-      console.log('No active subscription');
+      setMembership(null);setMembershipError(true);
     }
   };
 
@@ -52,10 +59,10 @@ export const CustomerDashboard = () => {
   };
 
   const initializePayment=async(plan)=>{
-    if(paymentConfig.mode!=='sandbox'||!paymentConfig.subscription)return;
+    if(paymentConfig.mode!=='sandbox'||!paymentConfig.subscription||!membership?.sandbox_checkout_enabled||membership.active)return;
     setPaymentBusy(true);
-    try {const result=await newCashfreeCheckout({kind:'subscription',plan:plan.type},'sandbox',user?.id);
-      if(result.status==='paid'){toast.success('Sandbox subscription activated');await fetchSubscription();await refetchUser();}
+    try {const result=await newCashfreeCheckout({kind:'subscription',plan:plan.plan_type,expected_amount_paise:plan.amount_paise},'sandbox',user?.id);
+      if(result.status==='paid'){toast.success('Sandbox membership confirmed (test only)');await fetchSubscription();await refetchUser();}
       else toast.info(result.status==='expired'?'Checkout expired. Start a new checkout.':result.status==='review'?'Sandbox record needs support review; do not pay again.':'Payment pending. Check your dashboard.');
     }catch(e){toast.error(apiErrorMessage(e,e?.message||'Sandbox checkout unavailable. Check your existing checkout.'));}
     finally{setPaymentBusy(false);setCheckoutVersion(n=>n+1);}
@@ -75,6 +82,7 @@ export const CustomerDashboard = () => {
           </div>
         </section>
 
+        {membership?.active?.plan_type==='elite' && membership.current_plan==='elite' && !membershipError && <EliteRewards key={user?.id || "anonymous"} customerId={user?.id}/> }
         <p className="text-sm text-amber-300 mb-3">{paymentConfig.mode==='sandbox'?'Sandbox payments only. No real money collected.':paymentConfig.mode==='production'?'Online checkout is available only for approved physical services; digital subscriptions are not enabled.':'Online payments are not enabled.'}</p>
         <PendingCheckouts key={checkoutVersion} onPaid={async()=>{await fetchSubscription();await fetchRecentBookings();await refetchUser();}} />
         <div className="grid md:grid-cols-3 gap-6 mb-8">
@@ -111,76 +119,33 @@ export const CustomerDashboard = () => {
               <span className="text-xs text-slate-400">Status</span>
             </div>
             <p className="text-xl font-bold text-white">
-              {subscription ? 'Active' : 'No Plan'}
+              {membershipError?'Unavailable':membership?.current_plan?membership.current_plan[0].toUpperCase()+membership.current_plan.slice(1):'Loading…'}
             </p>
-            <p className="text-slate-400 text-sm">Subscription</p>
+            <p className="text-slate-400 text-sm">Membership</p>
           </div>
         </div>
 
-        {!subscription && paymentConfig.subscription && (
-          <div className="glass-card p-8 mb-8">
-            <h2 className="text-2xl font-heading font-bold mb-4">Upgrade Your Plan</h2>
-            <p className="text-slate-400 mb-6">Get unlimited bookings with our subscription plans</p>
-            <div className="grid md:grid-cols-2 gap-6">
-              <div className="bg-slate-900/50 p-6 rounded-lg border-2 border-violet-500/30">
-                <h3 className="text-xl font-bold mb-2">Monthly Plan</h3>
-                <p className="text-4xl font-bold gradient-text mb-4">
-                  ₹99<span className="text-sm text-slate-400">/month</span>
-                </p>
-                <ul className="space-y-2 text-slate-300 mb-6">
-                  <li>✓ Unlimited bookings</li>
-                  <li>✓ Priority support</li>
-                  <li>✓ No hidden fees</li>
-                </ul>
-                <Button
-                  onClick={() => initializePayment({ type: 'monthly' })}
-                  disabled={paymentBusy} data-testid="subscribe-monthly-btn"
-                  className="w-full btn-primary"
-                >
-                  Subscribe Now
-                </Button>
-              </div>
-              <div className="bg-slate-900/50 p-6 rounded-lg border-2 border-cyan-500/30">
-                <h3 className="text-xl font-bold mb-2">Yearly Plan</h3>
-                <p className="text-4xl font-bold gradient-text mb-4">
-                  ₹1199<span className="text-sm text-slate-400">/year</span>
-                </p>
-                <ul className="space-y-2 text-slate-300 mb-6">
-                  <li>✓ Save ₹89 per month</li>
-                  <li>✓ Unlimited bookings</li>
-                  <li>✓ Priority support</li>
-                </ul>
-                <Button
-                  onClick={() => initializePayment({ type: 'yearly' })}
-                  disabled={paymentBusy} data-testid="subscribe-yearly-btn"
-                  className="w-full btn-primary"
-                >
-                  Subscribe Now
-                </Button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {subscription && (
-          <div className="glass-card p-6 mb-8 border-2 border-violet-500/30">
-            <h3 className="text-xl font-bold mb-4">Active Subscription</h3>
+        <section className="glass-card p-5 md:p-8 mb-8" data-testid="membership-plans" aria-label="Membership plans">
+          <h2 className="text-2xl font-heading font-bold mb-2">Choose your membership</h2>
+          <p className="text-sm text-slate-400 mb-5">Normal service booking and payment are available without a paid membership. Existing booking credits still apply to cash and enquiries. Paid plans are one-time, valid for six calendar months. No automatic renewal.</p>
+          {membershipError?<p role="alert">Membership information unavailable. <button onClick={fetchSubscription} className="underline">Retry</button></p>:!membership?<p role="status">Loading membership options…</p>:<>
+            {membership.active&&<div className="bg-emerald-900/20 border border-emerald-600 p-4 rounded-xl mb-5" data-testid="active-membership">
+              <h3 className="font-bold capitalize">{membership.active.plan_type} test membership</h3>
+              <p className="text-sm">Valid until {new Date(membership.active.end_date).toLocaleDateString()} · {membership.active.origin==='cashfree_sandbox'?'Sandbox payment confirmed':'Fictional QA fixture'} · No automatic renewal</p>
+            </div>}
             <div className="grid md:grid-cols-3 gap-4">
-              <div>
-                <p className="text-slate-400 text-sm">Plan Type</p>
-                <p className="font-medium capitalize">{subscription.plan_type}</p>
-              </div>
-              <div>
-                <p className="text-slate-400 text-sm">Amount</p>
-                <p className="font-medium">₹{subscription.amount}</p>
-              </div>
-              <div>
-                <p className="text-slate-400 text-sm">Valid Until</p>
-                <p className="font-medium">{new Date(subscription.end_date).toLocaleDateString()}</p>
-              </div>
+              {membership.plans.map(plan=><article className="rounded-xl border border-slate-300/40 p-5" key={plan.plan_type} data-testid={'membership-'+plan.plan_type}>
+                <h3 className="text-xl font-bold">{plan.name}</h3>
+                <p className="text-3xl font-bold my-2">{plan.amount_paise===0?'Free':'₹'+plan.amount_paise/100}</p>
+                <p className="text-sm min-h-[3rem]">{plan.duration_months===6?'One-time · six months':'No membership purchase required'}</p>
+                <p className="text-sm mb-3">Normal service booking and payment</p>
+                {plan.elite_rewards&&<p className="text-sm mb-3">Eligible for the six-service scratch reward while Elite is active; offer rules apply.</p>}
+                {plan.plan_type==='basic'?<a className="btn-secondary block text-center" href="/services">Book a service</a>:<Button disabled={paymentBusy||!!membership.active||paymentConfig.mode!=='sandbox'||!paymentConfig.subscription||!membership.sandbox_checkout_enabled} onClick={()=>initializePayment(plan)} data-testid={'membership-buy-'+plan.plan_type} className="w-full btn-primary"> {membership.active?'Membership active':membership.sandbox_checkout_enabled&&paymentConfig.subscription?'Test checkout':'Paid checkout unavailable'}</Button>}
+              </article>)}
             </div>
-          </div>
-        )}
+            <p className="text-xs text-slate-400 mt-4">Paid purchase is currently sandbox-only when enabled. No real charge, payout or automatic renewal.</p>
+          </>}
+        </section>
 
         <div className="glass-card p-6">
           <h2 className="text-2xl font-heading font-bold mb-6">Recent Bookings</h2>

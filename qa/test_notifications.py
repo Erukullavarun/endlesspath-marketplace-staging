@@ -14,7 +14,7 @@ def setup(qa):
 def test_auth_and_scope(qa):
     c,ch,ph,ah,bid=setup(qa)
     assert c.get('/api/notifications').status_code==401
-    assert c.get('/api/notifications',headers=ah).status_code==403
+    assert c.get('/api/notifications',headers=ah).status_code==200
     customer=c.get('/api/notifications',headers=ch)
     provider=c.get('/api/notifications',headers=ph)
     assert customer.status_code==provider.status_code==200

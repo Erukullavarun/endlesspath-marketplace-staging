@@ -89,13 +89,15 @@ def test_cashfree_paid_booking_once(qa,gateway):
     assert get(qa,{"id":a["reference_id"]})["payment_status"]=="paid"
     assert base.run(qa.db.bookings.count_documents({}))==2
 
-@pytest.mark.parametrize("plan,amount",[("monthly",99),("yearly",1199)])
-def test_cashfree_subscription(qa,gateway,plan,amount):
+@pytest.mark.parametrize("plan,amount",[("advance",299),("elite",599)])
+def test_cashfree_subscription(qa,gateway,monkeypatch,plan,amount):
+    monkeypatch.setenv("ENDLESS_PATH_DEPLOYMENT","preview")
+    monkeypatch.setenv("ENDLESSPATH_MEMBERSHIP_SANDBOX_ENABLED","1")
     o=start(qa,"subscription",plan)
     assert gateway[0].call_args.args[0]["order_amount"]==amount
     gateway[1].return_value={"order_id":o["order_id"],"order_amount":amount,"order_currency":"INR","order_status":"PAID"}
     assert confirm(qa,o).json()["status"]=="paid"
-    assert qa.c.get("/api/subscriptions/me",headers=headers(qa,"customer")).json()["plan_type"]==plan
+    assert qa.c.get("/api/memberships",headers=headers(qa,"customer")).json()["current_plan"]==plan
 
 def test_cashfree_pending_resume(qa,gateway):
     o=start(qa);h=headers(qa,"customer")

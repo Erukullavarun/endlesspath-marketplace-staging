@@ -98,7 +98,7 @@ export default function BookingNotifications({role}) {
         <p className="text-xs text-slate-400">{new Date(row.at).toLocaleString()}</p>
         {!row.read&&<button disabled={marking!==null} type="button" onClick={()=>markRead(row.id)} className="mt-2 text-xs underline">{marking===row.id?'Saving…':'Mark read'}</button>}
       </li>)}</ul>}
-      <a className="text-sm underline block mt-3" href={role==='provider'?'/provider/bookings':'/customer/bookings'}>Open bookings</a>
+      <a className="text-sm underline block mt-3" href={role==='admin'?'/admin/bookings':role==='provider'?'/provider/bookings':'/customer/bookings'}>Open bookings</a>
     </section>}
   </div>
 }

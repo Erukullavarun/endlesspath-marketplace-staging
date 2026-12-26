@@ -2,21 +2,30 @@ from datetime import datetime, timezone, timedelta
 from typing import Literal, Optional
 from uuid import UUID
 from fastapi import HTTPException
-from pydantic import BaseModel, Field, StrictInt
+from pydantic import model_validator, BaseModel, Field, StrictInt
 from bson import ObjectId
 from pymongo.errors import DuplicateKeyError
 from cashfree_sandbox import paise
 from account_deletion import ensure_no_pending_request
 import provider_access
+import commission
+import membership
 import secrets
 import os
 from urllib.parse import urlsplit
 
 PLAN={"monthly":9900,"yearly":119900}
 class CheckoutRequest(BaseModel):
+    @model_validator(mode="before")
+    @classmethod
+    def no_coupon_checkout(cls, data):
+        if isinstance(data, dict) and any(str(key).lower().startswith("coupon") for key in data):
+            raise ValueError("Coupon quotes cannot be redeemed at checkout yet")
+        return data
+
     request_id: UUID
     kind: Literal["booking","subscription"]
-    plan: Optional[Literal["monthly","yearly"]]=None
+    plan: Optional[Literal["monthly","yearly","advance","elite"]]=None
     service_id: Optional[str]=None
     scheduled_date: Optional[str]=None
     notes: Optional[str]=Field(default=None,max_length=2000)
@@ -68,6 +77,15 @@ async def create_checkout(db,gateway,data,user):
     key="ep_"+data.request_id.hex
     payload=request_payload(data)
     record=await db.cashfree_orders.find_one({"_id":key,"user_id":user["sub"]})
+    if data.kind=="subscription":
+        # Old orders may be checked at /confirm but must never open another retired checkout.
+        if not membership.sandbox_enabled() or data.plan not in membership.PLAN_AMOUNTS:
+            raise HTTPException(403,"Membership purchase unavailable; no payment opened")
+        if not record:
+            if await membership.active_entitlement(db,user["sub"]):
+                raise HTTPException(409,"A test membership is already active")
+            pending=await db.cashfree_orders.find_one({"user_id":user["sub"],"kind":"subscription","plan":{"$in":list(membership.PLAN_AMOUNTS)},"status":{"$in":["created","paid_verified","fulfilling","paid_pending_review","payment_mismatch_review"]}},{"_id":1})
+            if pending:raise HTTPException(409,"Check your existing membership checkout first")
     if record:
         if record["request"]!=payload:raise HTTPException(409,"Start a new checkout for changed details")
         if record["status"] in ("fulfilled","closed","paid_pending_review","payment_mismatch_review"):
@@ -101,11 +119,12 @@ async def create_checkout(db,gateway,data,user):
             dt=scheduled(data.scheduled_date)
             quote_matches(data,amount)
             record["amount_paise"]=amount
-            record["booking"]={"customer_id":user["sub"],"customer_name":customer["full_name"],"provider_id":svc["provider_id"],"provider_name":svc["provider_name"],"service_id":str(svc["_id"]),"service_title":svc["title"],"scheduled_date":dt.isoformat(),"notes":data.notes,"service_address":data.service_address,"price":amount/100,"tracking_reference":"EP-"+secrets.token_hex(6).upper()}
+            record["booking"]={"customer_id":user["sub"],"customer_name":customer["full_name"],"provider_id":svc["provider_id"],"provider_name":svc["provider_name"],"service_id":str(svc["_id"]),"service_title":svc["title"],"scheduled_date":dt.isoformat(),"notes":data.notes,"service_address":data.service_address,**commission.snapshot_fields(amount/100),"price":amount/100,"tracking_reference":"EP-"+secrets.token_hex(6).upper()}
         else:
-            if data.plan not in PLAN:raise HTTPException(422,"Select a subscription plan")
+            if data.plan not in membership.PLAN_AMOUNTS:raise HTTPException(422,"Select a membership plan")
             record["plan"]=data.plan
-            record["amount_paise"]=PLAN[data.plan]
+            record["amount_paise"]=membership.PLAN_AMOUNTS[data.plan]
+            record["membership_open_owner"]=user["sub"]
             quote_matches(data,record["amount_paise"])
         record["customer_details"]={"customer_id":user["sub"],"customer_name":customer["full_name"],"customer_email":customer["email"],"customer_phone":customer["phone"]}
         try:await db.cashfree_orders.insert_one(record)
@@ -114,6 +133,13 @@ async def create_checkout(db,gateway,data,user):
     if record["kind"]=="booking":
         await ensure_no_pending_request(db,record["booking"]["provider_id"],provider=True)
         await provider_access.require_active_approved(db,record["booking"]["provider_id"],customer_context=True)
+    elif await membership.active_entitlement(db,user["sub"]):
+        # If another checkout activated between our earlier check and the unique
+        # sparse claim, do not open a second SDK session.
+        if not record.get("session"):
+            await db.cashfree_orders.update_one({"_id":key,"status":"created","session":{"$exists":False}},
+                {"$set":{"status":"closed"},"$unset":{"membership_open_owner":""}})
+        raise HTTPException(409,"A test membership is already active")
     order_payload={"order_id":key,"order_amount":record["amount_paise"]/100,"order_currency":"INR","customer_details":record["customer_details"]}
     notify=os.getenv("CASHFREE_SANDBOX_WEBHOOK_URL","")
     if notify:
@@ -155,8 +181,22 @@ async def finish_verified(db,record):
         link={"payment_order_id":key,"payment_mode":"cashfree_sandbox","customer_id":record["user_id"]}
     else:
         target=db.subscriptions
-        payload={"user_id":record["user_id"],"plan_type":record["plan"],"amount":record["amount_paise"]/100,"start_date":stamp.isoformat(),"end_date":(stamp+timedelta(days=30 if record["plan"]=="monthly" else 365)).isoformat(),"is_active":True,"payment_id":"cashfree:"+key,"created_at":stamp.isoformat()}
-        link={"payment_id":"cashfree:"+key,"user_id":record["user_id"]}
+        plan=record["plan"]
+        if plan in membership.PLAN_AMOUNTS:
+            if record["amount_paise"]!=membership.PLAN_AMOUNTS[plan] or not membership.sandbox_enabled():
+                await coll.update_one({**scope,"status":"fulfilling"},{"$set":{"status":"paid_pending_review"}})
+                return result(record,"review")
+            end=membership.six_months_after(stamp)
+            extra={"membership_origin":membership.ORIGIN_SANDBOX}
+        elif plan in PLAN and record["amount_paise"]==PLAN[plan]:
+            # Old payments can complete reconciliation without new membership benefits.
+            end=stamp+timedelta(days=30 if plan=="monthly" else 365)
+            extra={}
+        else:
+            await coll.update_one({**scope,"status":"fulfilling"},{"$set":{"status":"paid_pending_review"}})
+            return result(record,"review")
+        payload={"user_id":record["user_id"],"plan_type":plan,"amount":record["amount_paise"]/100,"start_date":stamp.isoformat(),"end_date":end.isoformat(),"is_active":True,"payment_id":"cashfree:"+key,"created_at":stamp.isoformat(),**extra}
+        link={"payment_id":"cashfree:"+key,"user_id":record["user_id"],"plan_type":plan,"amount":record["amount_paise"]/100,"start_date":stamp.isoformat(),"end_date":end.isoformat(),**extra}
     try:
         await target.update_one({"_id":record["reference"]},{"$setOnInsert":payload},upsert=True)
     except DuplicateKeyError:
@@ -164,7 +204,7 @@ async def finish_verified(db,record):
     if not await target.find_one({"_id":record["reference"],**link},{"_id":1}):
         await coll.update_one({**scope,"status":"fulfilling"},{"$set":{"status":"paid_pending_review"}})
         return result(record,"review")
-    await coll.update_one({**scope,"status":"fulfilling"},{"$set":{"status":"fulfilled"}})
+    await coll.update_one({**scope,"status":"fulfilling"},{"$set":{"status":"fulfilled"},"$unset":{"membership_open_owner":""}})
     record=await coll.find_one(scope)
     return result(record,"paid" if record["status"]=="fulfilled" else "review")
 
@@ -179,7 +219,7 @@ async def confirm_checkout(db,gateway,key,user):
     if remote.get("order_id")!=key:raise HTTPException(502,"Order not confirmed")
     remote_status=remote.get("order_status")
     if remote_status in ("EXPIRED","TERMINATED"):
-        await coll.update_one({**scope,"status":"created"},{"$set":{"status":"closed"}})
+        await coll.update_one({**scope,"status":"created"},{"$set":{"status":"closed"},"$unset":{"membership_open_owner":""}})
         record=await coll.find_one(scope)
         if record["status"] in ("paid_verified","fulfilling"):return await finish_verified(db,record)
         return result(record,"paid" if record["status"]=="fulfilled" else "review" if record["status"] in ("paid_pending_review","payment_mismatch_review") else "expired")

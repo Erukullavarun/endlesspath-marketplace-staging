@@ -8,12 +8,15 @@ import {newCashfreeCheckout,getCashfreeConfig,getCashfreeEligibility,disabledCas
 import {bookingRequest,cashPricePaise,validCashCreated} from '../lib/cashRecords';
 import { useAuth } from '../context/AuthContext';
 import { Button } from '../components/ui/button';
+import { CouponQuote } from '../components/CouponQuote';
+import { OnlinePaymentChoices } from '../components/OnlinePaymentChoices';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogTrigger } from '../components/ui/dialog';
 import { Input } from '../components/ui/input';
 import { Textarea } from '../components/ui/textarea';
 import { SEARCH_LIMIT, formatServicePrice, hasServiceRating } from '../lib/catalogue';
 import { useQaDispatch, dispatchIntent, unpaidRequestPayload, dispatchResultConfirmed } from '../lib/matchedDispatch';
 import './marketplace.css';
+import {categoryAvailability,categoryExamples} from '../lib/categoryAvailability';
 
 export const ServicesPage = () => {
   const [services, setServices] = useState([]);
@@ -77,21 +80,24 @@ export const ServicesPage = () => {
     const x=priceOrLast(a), y=priceOrLast(b); if(x===Infinity) return y===Infinity?0:1; if(y===Infinity) return -1; return y-x;
   });
   if (sort === 'rating') shown.sort((a,b) => (hasServiceRating(b) ? b.rating : -1) - (hasServiceRating(a) ? a.rating : -1));
-  const activeCategory = categories.find(cat => cat.id === selectedCategory)?.name;
+  const category = categories.find(cat => cat.id === selectedCategory);
+  const activeCategory = category?.name;
+  const examples = categoryExamples(category);
 
   return <main className="market-page market-catalogue"><div className="market-container">
     <Link to="/" className="market-text-link market-back"><ArrowLeft size={16}/> Back to home</Link>
     <div className="market-catalogue-heading"><div><p className="market-eyebrow">Explore local services</p><h1>Browse services</h1><p>Compare the listed prices, estimated durations and providers.</p></div></div>
     <section className="market-filter-panel" aria-label="Service filters">
       <div className="market-field"><label htmlFor="service-search">Search services</label><div className="market-search"><Search aria-hidden="true" size={19}/><input id="service-search" type="search" data-testid="service-search-input" placeholder="Search services…" value={searchQuery} maxLength={SEARCH_LIMIT} onChange={e => updateFilter('q', e.target.value, true)} /></div></div>
-      <div className="market-field"><label htmlFor="category-filter">Category</label><select id="category-filter" data-testid="category-filter" value={selectedCategory} onChange={e => updateFilter('category', e.target.value)}><option value="">All categories</option>{selectedCategory && !activeCategory && <option value={selectedCategory}>Selected category</option>}{categories.map(cat => <option key={cat.id} value={cat.id}>{cat.name}</option>)}</select></div>
+      <div className="market-field"><label htmlFor="category-filter">Category</label><select id="category-filter" data-testid="category-filter" value={selectedCategory} onChange={e => updateFilter('category', e.target.value)}><option value="">All categories</option>{selectedCategory && !activeCategory && <option value={selectedCategory}>Selected category</option>}{categories.map(cat => <option key={cat.id} value={cat.id}>{cat.name} ({categoryAvailability(cat)})</option>)}</select></div>
       <div className="market-field"><label htmlFor="service-sort">Sort shown services</label><select id="service-sort" value={sort} onChange={e=>setSort(e.target.value)}><option value="default">Default order</option><option value="price-low">Price: low to high</option><option value="price-high">Price: high to low</option><option value="rating">Highest rating</option></select></div>
       {(searchQuery || selectedCategory || sort !== 'default') && <button className="market-clear" type="button" onClick={clearFilters}><X size={15}/> Clear filters</button>}
     </section>
     {categoryError && <div className="market-inline-alert" role="alert">Categories are temporarily unavailable. <button type="button" onClick={() => setCategoryAttempt(n=>n+1)}>Retry categories</button></div>}
+    {category && <aside className="market-filter-panel" aria-label="About selected category" data-testid="category-details"><div><strong>{category.name}</strong><p>{categoryAvailability(category)}</p>{examples.length>0&&<p className="text-sm">Examples of possible services (not listings): {examples.join(' · ')}</p>}</div></aside>}
     <section className="market-results" aria-busy={loading}>
       <div className="market-results-heading"><h2>{activeCategory || 'Service listings'}</h2>{!loading && !error && <p role="status">{shown.length} {shown.length === 1 ? 'result' : 'results'} shown</p>}</div>
-      {loading ? <div role="status" className="market-status">Loading services…</div> : error ? <div role="alert" className="market-status"><p>{error}</p><button type="button" className="market-button market-button-outline" onClick={() => setAttempt(n=>n+1)}>Try again</button></div> : shown.length === 0 ? <div className="market-status"><SearchX size={32} strokeWidth={1.6} aria-hidden="true"/><h3>No services found</h3><p>Try a different search or clear your filters.</p><button type="button" className="market-button market-button-outline" onClick={clearFilters}>Clear filters</button></div> : <div className="market-service-grid">{shown.map(service => <ServiceCard key={service.id} service={service} user={user} paymentConfig={paymentConfig} matchedDispatchEnabled={dispatch.enabled} disableMatchedDispatch={dispatch.disable}/>)}</div>}
+      {loading ? <div role="status" className="market-status">Loading services…</div> : error ? <div role="alert" className="market-status"><p>{error}</p><button type="button" className="market-button market-button-outline" onClick={() => setAttempt(n=>n+1)}>Try again</button></div> : shown.length === 0 ? <div className="market-status"><SearchX size={32} strokeWidth={1.6} aria-hidden="true"/><h3>No services found</h3><p>{category && !searchQuery && category.service_count===0 ? "This category is listed for discovery, but no approved provider has published a service here yet." : "Try a different search or clear your filters."}</p><button type="button" className="market-button market-button-outline" onClick={clearFilters}>Clear filters</button></div> : <div className="market-service-grid">{shown.map(service => <ServiceCard key={service.id} service={service} user={user} paymentConfig={paymentConfig} matchedDispatchEnabled={dispatch.enabled} disableMatchedDispatch={dispatch.disable}/>)}</div>}
     </section>
   </div></main>;
 };
@@ -100,12 +106,14 @@ const ServiceCard = ({ service, user, paymentConfig, matchedDispatchEnabled=fals
   const [bookingOpen, setBookingOpen] = useState(false);
   const [allowPartnerReassignment,setAllowPartnerReassignment]=useState(false);
   const [bookingMethod,setBookingMethod]=useState('enquiry');
+  const [couponCode,setCouponCode]=useState('');
+  const couponHold=Boolean(couponCode.trim());
   const cashAmount=cashPricePaise(service.price);
   const [allowMatchedDispatch,setAllowMatchedDispatch]=useState(false);
   const [matchedNotice,setMatchedNotice]=useState('');
   const matchedIntent=useRef(null);
   const bookingBusy=useRef(false);
-  const changeBookingOpen=open=>{setAllowPartnerReassignment(false);setBookingMethod('enquiry');setAllowMatchedDispatch(false);setMatchedNotice('');setBookingOpen(open);};
+  const changeBookingOpen=open=>{setCouponCode('');setAllowPartnerReassignment(false);setBookingMethod('enquiry');setAllowMatchedDispatch(false);setMatchedNotice('');setBookingOpen(open);};
   const [scheduledDate, setScheduledDate] = useState('');
   const [notes, setNotes] = useState('');
   const [address, setAddress] = useState('');
@@ -141,6 +149,7 @@ const ServiceCard = ({ service, user, paymentConfig, matchedDispatchEnabled=fals
       return;
     }
 
+    if(couponHold){toast.error('Remove the quote-only coupon to continue at the full listed price.');return;}
     if(bookingBusy.current)return;
     if(bookingMethod==="cash"&&cashAmount===null){toast.error("Cash is unavailable for this price.");return;}
     const useMatch=allowMatchedDispatch===true;
@@ -173,6 +182,7 @@ const ServiceCard = ({ service, user, paymentConfig, matchedDispatchEnabled=fals
     if(user.role!=='customer'){toast.error('Customer access required');return;}
     if(allowMatchedDispatch){toast.error('Turn off QA matched dispatch before starting any paid checkout.');return;}
     if(!scheduledDate||new Date(scheduledDate)<=new Date()){toast.error('Select a future booking time');return;}
+    if(couponHold){toast.error('Remove the quote-only coupon to continue at the full listed price.');return;}
     if(bookingBusy.current)return;
     bookingBusy.current=true;setLoading(true);
     try{
@@ -219,6 +229,7 @@ const ServiceCard = ({ service, user, paymentConfig, matchedDispatchEnabled=fals
                 <label htmlFor={`booking-address-${service.id}`} className="market-booking-label">Service address (optional)</label>
                 <Input id={`booking-address-${service.id}`} data-testid="booking-address-input" value={address} onChange={e=>setAddress(e.target.value)} maxLength={500} className="market-dialog-input" />
               </div>
+              {bookingOpen&&user?.role==='customer'&&<CouponQuote key={user.id+':'+service.id} userId={user.id} serviceId={service.id} listedPaise={cashAmount} code={couponCode} onCode={setCouponCode} disabled={loading}/>}
               <fieldset className="market-booking-note space-y-2"><legend className="font-semibold">Booking payment choice</legend>
                 <label className="flex items-start gap-2"><input type="radio" name={`booking-method-${service.id}`} data-testid="booking-method-enquiry" checked={bookingMethod==='enquiry'} disabled={loading} onChange={()=>setBookingMethod('enquiry')}/><span>Standard booking enquiry (no payment collected)</span></label>
                 <label className="flex items-start gap-2"><input type="radio" name={`booking-method-${service.id}`} data-testid="booking-method-cash" checked={bookingMethod==='cash'} disabled={loading||cashAmount===null||allowMatchedDispatch} onChange={()=>{setBookingMethod('cash');setAllowPartnerReassignment(false);}}/><span>Pay in cash to the selected partner after service{cashAmount!==null?` · ${formatServicePrice(service.price)}`:''}</span></label>
@@ -242,19 +253,12 @@ const ServiceCard = ({ service, user, paymentConfig, matchedDispatchEnabled=fals
               <Button
                 onClick={handleBooking}
                 data-testid="confirm-booking-btn"
-                disabled={loading||(allowMatchedDispatch&&!matchedDispatchEnabled)}
+                disabled={loading||couponHold||(allowMatchedDispatch&&!matchedDispatchEnabled)}
                 className="market-button market-button-primary w-full"
               >
                 {loading ? 'Booking...' : bookingMethod==='cash'?'Request cash booking':allowMatchedDispatch?'Send matched QA enquiry':'Send booking enquiry'}
               </Button>
-              <p className="market-booking-note">Card / UPI: separate secure Cashfree checkout, only when available.</p>
-              {paymentConfig.booking&&paymentConfig.mode==='sandbox'&&paymentEligible&&<><Button disabled={loading||allowMatchedDispatch||cashAmount===null||cashAmount<100} onClick={handlePaidBooking} className="market-button market-button-outline w-full" data-testid="cashfree-booking-btn">Card / UPI · {formatServicePrice(service.price)} (sandbox test)</Button><p className="market-sandbox-note">Test checkout only; no money collected.</p></>}
-              {paymentConfig.booking&&paymentConfig.mode==='production'&&paymentEligible&&<>
-                <div className="market-booking-note"><label><input type="checkbox" checked={acceptPolicy} onChange={e=>setAcceptPolicy(e.target.checked)}/> I have read the <a href={paymentConfig.terms_url} target="_blank" rel="noreferrer" className="underline">booking terms</a> and <a href={paymentConfig.refund_policy_url} target="_blank" rel="noreferrer" className="underline">refund policy</a>.</label></div>
-                <Button disabled={loading||allowMatchedDispatch||service.price<1||!acceptPolicy||!address.trim()} onClick={handlePaidBooking} className="market-button market-button-outline w-full" data-testid="cashfree-booking-btn">Card / UPI · Pay {formatServicePrice(service.price)} securely</Button>
-                <p className="market-booking-note">Payment is confirmed by Cashfree before a booking request is created. Provider acceptance is separate. Contact support for paid booking issues; do not pay twice.</p>
-              </>}
-              {(!paymentConfig.booking||!['sandbox','production'].includes(paymentConfig.mode)||!paymentEligible)&&<p className="market-booking-note" data-testid="digital-unavailable">{quoteMismatch?'Listed price changed; refresh the service before checkout.':'Card / UPI is not enabled for this service or account. Use an enquiry or eligible cash booking.'}</p>}
+              <OnlinePaymentChoices config={paymentConfig} eligible={paymentEligible} amountPaise={cashAmount} priceLabel={formatServicePrice(service.price)} quoteMismatch={quoteMismatch} loading={loading||couponHold} matched={allowMatchedDispatch} address={address} acceptedPolicy={acceptPolicy} onAcceptPolicy={setAcceptPolicy} onPay={handlePaidBooking} />
             </div>
           </DialogContent>
         </Dialog>

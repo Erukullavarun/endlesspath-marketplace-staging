@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, EmailStr, StrictBool, StrictInt
+from pydantic import model_validator, BaseModel, Field, EmailStr, StrictBool, StrictInt
 from typing import Optional, List, Literal
 from datetime import datetime
 from enum import Enum
@@ -96,6 +96,13 @@ class ServiceResponse(BaseModel):
     created_at: str
 
 class BookingCreate(BaseModel):
+    @model_validator(mode="before")
+    @classmethod
+    def no_coupon_checkout(cls, data):
+        if isinstance(data, dict) and any(str(key).lower().startswith("coupon") for key in data):
+            raise ValueError("Coupon quotes cannot be redeemed at checkout yet")
+        return data
+
     service_id: str
     scheduled_date: str
     notes: Optional[str] = Field(default=None, max_length=2000)
@@ -137,6 +144,7 @@ class BookingResponse(BaseModel):
     partner_assigned_by_admin: bool = False
     dispatch_preference: Literal["selected_provider","matched_partners"] = "selected_provider"
     dispatch_state: Optional[str] = None
+    commission_breakdown: Optional[dict] = None
 
 class BookingAssignmentRequest(BaseModel):
     target_service_id: str = Field(min_length=1, max_length=128)

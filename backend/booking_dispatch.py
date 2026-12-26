@@ -13,6 +13,7 @@ from pymongo.errors import PyMongoError, DuplicateKeyError
 from pymongo import ReturnDocument
 import hashlib, json, os, secrets, unicodedata, re
 import booking_assignment
+import commission
 import cashfree_live
 
 CAP = 5
@@ -214,7 +215,7 @@ async def matched_create(db, data, customer):
         user=await find_one(db.users,{"_id":oid(uid),"role":"customer","is_active":True},session)
         if not user or await paused(db,uid,session):raise HTTPException(409,"Customer unavailable")
         # No credits are debited until one partner accepts.
-        subscription=await find_one(db.subscriptions,{"user_id":uid,"is_active":True,"end_date":{"$gte":utcnow().isoformat()}},session)
+        subscription=await find_one(db.subscriptions,{"user_id":uid,"plan_type":{"$in":["monthly","yearly"]},"is_active":True,"end_date":{"$gte":utcnow().isoformat()}},session)
         if not subscription and user.get("credits",0)<1:raise HTTPException(400,"Insufficient credits")
         anchor=await find_one(db.services,{"_id":oid(data.service_id),"is_active":True},session)
         scope=frozen(anchor)
@@ -237,7 +238,7 @@ async def matched_create(db, data, customer):
         booking={"_id":booking_id,"customer_id":uid,"customer_name":user["full_name"],"service_id":data.service_id,
                  "service_title":scope["title"],"provider_id":None,"provider_name":None,
                  "status":"pending","payment_status":"unpaid","scheduled_date":start.isoformat(),
-                 "notes":data.notes,"service_address":data.service_address,"price":scope["price"],"created_at":stamp,"completed_at":None,
+                 "notes":data.notes,"service_address":data.service_address,**commission.snapshot_fields(scope["price"]),"price":scope["price"],"created_at":stamp,"completed_at":None,
                  "tracking_reference":"EP-"+secrets.token_hex(6).upper(),"timeline":[{"status":"pending","at":stamp}],
                  "allow_partner_reassignment":False,"partner_assigned_by_admin":False,"assignment_version":0,
                  "dispatch_preference":"matched_partners","dispatch_state":"awaiting_partner" if offers else "no_available_partner",
@@ -308,7 +309,7 @@ async def accept(db,pid,booking_id,offer_id,data):
         if not lock.modified_count or not active.modified_count:raise HTTPException(409,"Partner or service unavailable")
         customer=await find_one(db.users,{"_id":oid(b["customer_id"]),"role":"customer","is_active":True},session)
         if not customer:raise HTTPException(409,"Customer unavailable")
-        sub=await find_one(db.subscriptions,{"user_id":b["customer_id"],"is_active":True,"end_date":{"$gte":now.isoformat()}},session)
+        sub=await find_one(db.subscriptions,{"user_id":b["customer_id"],"plan_type":{"$in":["monthly","yearly"]},"is_active":True,"end_date":{"$gte":now.isoformat()}},session)
         if sub:
             locked=await db.users.update_one({"_id":customer["_id"],"is_active":True},{"$inc":{"dispatch_claim_guard":1}},**opts(session))
             credit_state="subscription"

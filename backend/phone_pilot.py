@@ -7,7 +7,7 @@ from datetime import datetime,timezone,timedelta
 from dataclasses import dataclass
 from pymongo.errors import DuplicateKeyError
 from fastapi import HTTPException
-from typing import Literal
+from typing import Literal,Optional
 from pydantic import BaseModel,Field,field_validator
 import otp_login
 
@@ -15,12 +15,18 @@ PURPOSE="phone_pilot"
 class PhoneRequest(BaseModel):
     phone:str=Field(min_length=1,max_length=40)
     consent:Literal[True]
+    activation_id:Optional[str]=Field(default=None,pattern=r"^[0-9a-f]{64}$")
+    client_request_id:Optional[str]=Field(default=None,pattern=r"^[0-9a-f]{64}$")
 
     @field_validator('consent', mode='before')
     @classmethod
     def require_explicit_boolean(cls,value):
         if value is not True:raise ValueError('Explicit consent required')
         return value
+
+class PhoneVerifyRequest(otp_login.VerifyLoginOTP):
+    activation_id:Optional[str]=Field(default=None,pattern=r"^[0-9a-f]{64}$")
+    client_request_id:Optional[str]=Field(default=None,pattern=r"^[0-9a-f]{64}$")
 
 def normalize_phone(value):
     raw=re.sub(r"[\s-]","",str(value or ""))
@@ -69,7 +75,21 @@ def direct_run():
     purpose="direct_phone:"+otp_login.digest("direct-phone-purpose:"+nonce+":"+raw+":"+cfg[0]+":"+cfg[1])
     return DirectRun(key,purpose,expires)
 
+def activation_id(run):
+    return otp_login.digest("direct-client-activation:"+run.purpose)
+
+def direct_activation():
+    run=direct_run()
+    return activation_id(run) if run else None
+
 def direct_enabled():return direct_run() is not None
+
+def direct_challenge_id(run,submitted_phone,client_request_id):
+    """Same-client retry ID before any account lookup, also for ineligible inputs."""
+    canonical=normalize_phone(submitted_phone)
+    input_key="mobile:"+canonical if canonical else "invalid:"+submitted_phone
+    return otp_login.digest("direct-phone-challenge:"+run.purpose+":"+client_request_id+":"+input_key)
+
 
 async def consume_direct_attempt(db,run,kind,peer):
     """Durable, atomic per-run and per-peer budgets, no raw identities/IP or nonce."""
@@ -153,6 +173,12 @@ async def confirm_bound(db,request,direct=None):
     if not user:raise invalid()
     cfg=config()
     if not cfg:raise invalid()
+    if direct is not None:
+        client_id=getattr(request,"client_request_id",None)
+        if not client_id or getattr(request,"activation_id",None)!=activation_id(direct):raise invalid()
+        # Possession of a phone number alone, or even a leaked challenge ID, cannot resume another
+        # client's attempt. Verify against independently derived client ID as well as the OTP.
+        if not hmac.compare_digest(request.challenge_id,direct_challenge_id(direct,cfg[1],client_id)):raise invalid()
     binding=otp_login.digest("recipient:"+cfg[1]); uid=str(user["_id"])
     try:
         verified_id,channel=await otp_login.confirm(db,request,purpose=direct.purpose if direct is not None else PURPOSE,user_id=uid,recipient_binding=binding)

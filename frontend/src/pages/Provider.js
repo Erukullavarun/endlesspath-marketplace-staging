@@ -1,4 +1,5 @@
 import {CashBookingRecord} from '../components/CashBookingRecord';
+import {CommissionBreakdown,CommissionSummary} from '../components/CommissionProjection';
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import { DollarSign, Briefcase, Star, TrendingUp, Plus } from 'lucide-react';
@@ -107,6 +108,7 @@ export const ProviderDashboard = () => {
           </div>
         </div>
 
+        {!earningsError&&!loading&&<CommissionSummary summary={earnings?.commission_projection} role="provider"/>}
         <div className="glass-card p-8 text-center">
           <h2 className="text-2xl font-heading font-bold mb-4">Welcome to Your Dashboard</h2>
           <p className="text-slate-400 mb-6">Manage your services and respond to booking requests</p>
@@ -237,6 +239,7 @@ export const ProviderServices = () => {
                     ))}
                   </select>
                 </div>
+                {formData.category_id && (categories.find(c=>c.id===formData.category_id)?.sub_services || []).length>0 && <p className="text-slate-400 text-xs" data-testid="provider-category-examples">Possible service types: {categories.find(c=>c.id===formData.category_id).sub_services.join(' · ')}. Publish only services you actually offer.</p>}
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <label className="text-slate-300 text-sm mb-2 block">Price (₹)</label>
@@ -389,6 +392,7 @@ export const ProviderBookings = () => {
                 <p className="text-sm text-amber-200" data-testid="provider-booking-payment">Payment: {paymentLabel(booking)}</p>
                 <BookingTimeline booking={booking} showPayment={false} showJobPin={allowed}/>
                 {!allowed&&['pending','accepted','on_the_way','in_progress'].includes(booking.status)&&<p data-testid="provider-work-restricted" role="status" className="text-amber-200 my-3">Work actions unavailable. Contact support about this booking. Customer information is restricted.</p>}
+                <CommissionBreakdown booking={booking} stale={loading||!!error}/>
                 <CashBookingRecord booking={booking} role="provider" refresh={fetchBookings} disabled={loading||updating||!!error}/>
                 {allowed&&<ProviderLocation booking={booking} refresh={fetchBookings} />}
                 {allowed&&booking.status === 'pending' && (
