@@ -23,6 +23,8 @@ export const AuthProvider = ({ children }) => {
   const [loading, setLoading] = useState(true);
   const sessionToken = useRef(null);
   const logout = useCallback(() => {
+    // Foreground GPS controller stops synchronously before credentials are cleared.
+    window.dispatchEvent(new Event('endlesspath:logout'));
     sessionToken.current = null;
     localStorage.removeItem('token');
     delete axios.defaults.headers.common.Authorization;

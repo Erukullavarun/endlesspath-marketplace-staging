@@ -101,6 +101,7 @@ class BookingCreate(BaseModel):
     notes: Optional[str] = Field(default=None, max_length=2000)
     service_address: Optional[str] = Field(default=None, max_length=500)
     allow_partner_reassignment: StrictBool = False
+    payment_method: Optional[Literal["cash"]] = None
 
 class BookingResponse(BaseModel):
     id: str
@@ -119,9 +120,14 @@ class BookingResponse(BaseModel):
     payment_status: str = "unpaid"
     payment_mode: Optional[str] = None
     price: Optional[float] = None
+    cash_expected_amount_paise: Optional[int] = None
     service_address: Optional[str] = None
     timeline: List[dict] = Field(default_factory=list)
     provider_location: Optional[dict] = None
+    foreground_tracking_allowed: bool = False
+    location_sharing_blocked: bool = False
+    customer_job_pin: Optional[dict] = None
+    provider_live_location: Optional[dict] = None
     allow_partner_reassignment: bool = False
     partner_assigned_by_admin: bool = False
 

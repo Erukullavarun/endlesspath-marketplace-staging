@@ -1,0 +1,23 @@
+import {createForegroundTracker,positionPayload,distanceKm,pointIsFresh} from './foregroundTracking';
+const now=Date.parse('2030-01-01T00:00:00Z');
+const sample={coords:{latitude:0.123456,longitude:0.654321,accuracy:12},timestamp:now};
+const flush=()=>Promise.resolve().then(()=>Promise.resolve());
+function fixture(){
+  let show=true,clock=now,getOK,getError,queue=[];
+  const geo={getCurrentPosition:jest.fn((ok,error)=>{getOK=ok;getError=error;})};
+  const api={start:jest.fn(async()=>({session_id:'fictional-session',expires_at:new Date(now+1800000).toISOString()})),point:jest.fn(async()=>{}),stop:jest.fn(async()=>{})};
+  const state=jest.fn();
+  const controller=createForegroundTracker({geo,api,visible:()=>show,onState:state,now:()=>clock,setTimer:(fn,ms)=>{const id={fn,ms,cancelled:false};queue.push(id);return id;},clearTimer:id=>{id.cancelled=true;}});
+  return {controller,geo,api,state,hide:()=>{show=false;},advance:ms=>{clock+=ms;},ok:(p=sample)=>getOK(p),deny:()=>getError(),timers:()=>queue.filter(t=>!t.cancelled),runPoll:()=>{const t=queue.find(t=>!t.cancelled&&t.ms===12000);t.cancelled=true;t.fn();}};
+}
+test('no GPS or network before explicit consent',async()=>{const f=fixture();expect(await f.controller.start(false)).toBe(false);expect(f.geo.getCurrentPosition).not.toHaveBeenCalled();expect(f.api.start).not.toHaveBeenCalled();});
+test('fresh precise device point is uploaded only after consent, foreground and permission',async()=>{const f=fixture();expect(await f.controller.start(true)).toBe(true);expect(f.geo.getCurrentPosition.mock.calls[0][2]).toEqual({enableHighAccuracy:true,timeout:10000,maximumAge:0});f.ok();await flush();expect(f.api.point).toHaveBeenCalledWith('fictional-session',{latitude:0.123456,longitude:0.654321,accuracy_m:12,consent:true});expect(f.timers().some(t=>t.ms===12000)).toBe(true);});
+test('denied permission stops session and never uploads coordinates',async()=>{const f=fixture();await f.controller.start(true);f.deny();await flush();expect(f.api.point).not.toHaveBeenCalled();expect(f.api.stop).toHaveBeenCalledWith('fictional-session');expect(f.controller.isRunning()).toBe(false);});
+test('stop cancels future polling and in-flight permission callback cannot upload',async()=>{const f=fixture();await f.controller.start(true);await f.controller.stop();f.ok();await flush();expect(f.api.point).not.toHaveBeenCalled();expect(f.timers()).toHaveLength(0);});
+test('hidden page cannot start tracking or send a pending device point',async()=>{const f=fixture();f.hide();expect(await f.controller.start(true)).toBe(false);expect(f.api.start).not.toHaveBeenCalled();const g=fixture();await g.controller.start(true);g.hide();g.ok();await flush();expect(g.api.point).not.toHaveBeenCalled();await g.controller.stop();});
+test('foreground polling is bounded and sends fresh samples at planned interval',async()=>{const f=fixture();await f.controller.start(true);f.ok();await flush();f.advance(12000);f.runPoll();f.ok({...sample,timestamp:now+12000});await flush();expect(f.api.point).toHaveBeenCalledTimes(2);await f.controller.stop();});
+test('expiry is enforced even if device callback stalls',async()=>{const f=fixture();await f.controller.start(true);const timer=f.timers().find(t=>t.ms===1800000);f.advance(1800000);timer.fn();await flush();f.ok();await flush();expect(f.api.point).not.toHaveBeenCalled();expect(f.api.stop).toHaveBeenCalledWith('fictional-session');expect(f.controller.isRunning()).toBe(false);});
+test('network or booking-state rejection ends tracking',async()=>{const f=fixture();f.api.point.mockRejectedValueOnce({response:{status:404}});await f.controller.start(true);f.ok();await flush();expect(f.api.stop).toHaveBeenCalledWith('fictional-session');expect(f.controller.isRunning()).toBe(false);});
+test('rate limit waits rather than sending continuously',async()=>{const f=fixture();f.api.point.mockRejectedValueOnce({response:{status:429}});await f.controller.start(true);f.ok();await flush();expect(f.api.point).toHaveBeenCalledTimes(1);expect(f.timers().some(t=>t.ms===12000)).toBe(true);});
+test('GPS payload rejects stale broad or invalid coordinates',()=>{expect(()=>positionPayload({...sample,timestamp:now-16000},now)).toThrow();expect(()=>positionPayload({...sample,coords:{...sample.coords,accuracy:9000}},now)).toThrow();expect(()=>positionPayload({...sample,coords:{...sample.coords,latitude:91}},now)).toThrow();});
+test('relative distance and freshness are honest and bounded',()=>{expect(distanceKm({latitude:0,longitude:0},{latitude:0,longitude:1})).toBeCloseTo(111.19,1);expect(pointIsFresh({updated_at:new Date(now-44000).toISOString()},now)).toBe(true);expect(pointIsFresh({updated_at:new Date(now-45000).toISOString()},now)).toBe(false);});

@@ -5,6 +5,7 @@ import { Search, Star, Clock, MapPin, UserRound, ArrowLeft, X, SearchX } from 'l
 import { toast } from 'sonner';
 import { API, apiErrorMessage } from '../context/AuthContext';
 import {newCashfreeCheckout,getCashfreeConfig,disabledCashfree} from '../lib/cashfree';
+import {bookingRequest,cashPricePaise,validCashCreated} from '../lib/cashRecords';
 import { useAuth } from '../context/AuthContext';
 import { Button } from '../components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogTrigger } from '../components/ui/dialog';
@@ -92,8 +93,10 @@ export const ServicesPage = () => {
 const ServiceCard = ({ service, user, paymentConfig }) => {
   const [bookingOpen, setBookingOpen] = useState(false);
   const [allowPartnerReassignment,setAllowPartnerReassignment]=useState(false);
+  const [bookingMethod,setBookingMethod]=useState('enquiry');
+  const cashAmount=cashPricePaise(service.price);
   const bookingBusy=useRef(false);
-  const changeBookingOpen=open=>{setAllowPartnerReassignment(false);setBookingOpen(open);};
+  const changeBookingOpen=open=>{setAllowPartnerReassignment(false);setBookingMethod('enquiry');setBookingOpen(open);};
   const [scheduledDate, setScheduledDate] = useState('');
   const [notes, setNotes] = useState('');
   const [address, setAddress] = useState('');
@@ -127,14 +130,17 @@ const ServiceCard = ({ service, user, paymentConfig }) => {
     }
 
     if(bookingBusy.current)return;
+    if(bookingMethod==="cash"&&cashAmount===null){toast.error("Cash is unavailable for this price.");return;}
     bookingBusy.current=true;setLoading(true);
     try {
-      await axios.post(`${API}/bookings`, {
-        service_id: service.id,
-        scheduled_date: new Date(scheduledDate).toISOString(),
-        notes: notes, service_address: address, allow_partner_reassignment: allowPartnerReassignment===true
-      });
-      toast.success('Booking created successfully!');
+      const response=await axios.post(`${API}/bookings`, bookingRequest({
+        service_id: service.id, scheduled_date: new Date(scheduledDate).toISOString(), notes, service_address: address
+      },bookingMethod,allowPartnerReassignment));
+      if(bookingMethod==="cash"&&!validCashCreated(response.data,cashAmount)){
+        toast.error("Cash booking response or amount could not be confirmed. Check My Bookings before trying again.");
+        changeBookingOpen(false);navigate("/customer/bookings");return;
+      }
+      toast.success(bookingMethod==="cash"?"Cash booking requested. No upfront payment collected.":"Booking created successfully!");
       changeBookingOpen(false);
       navigate('/customer/bookings');
     } catch (error) {
@@ -193,7 +199,11 @@ const ServiceCard = ({ service, user, paymentConfig }) => {
                 <label htmlFor={`booking-address-${service.id}`} className="market-booking-label">Service address (optional)</label>
                 <Input id={`booking-address-${service.id}`} data-testid="booking-address-input" value={address} onChange={e=>setAddress(e.target.value)} maxLength={500} className="market-dialog-input" />
               </div>
-              <p className="market-booking-note">Listed price {formatServicePrice(service.price)}. This enquiry does not collect payment.</p>
+              <fieldset className="market-booking-note space-y-2"><legend className="font-semibold">Booking payment choice</legend>
+                <label className="flex items-start gap-2"><input type="radio" name={`booking-method-${service.id}`} data-testid="booking-method-enquiry" checked={bookingMethod==='enquiry'} disabled={loading} onChange={()=>setBookingMethod('enquiry')}/><span>Standard booking enquiry (no payment collected)</span></label>
+                <label className="flex items-start gap-2"><input type="radio" name={`booking-method-${service.id}`} data-testid="booking-method-cash" checked={bookingMethod==='cash'} disabled={loading||cashAmount===null} onChange={()=>{setBookingMethod('cash');setAllowPartnerReassignment(false);}}/><span>Pay in cash to the selected partner after service{cashAmount!==null?` · ${formatServicePrice(service.price)}`:''}</span></label>
+                {bookingMethod==='cash'?<p data-testid="cash-booking-explanation">No upfront payment in the app. The server confirms the booked amount. Cash is recorded only after service; this request keeps the selected partner (no admin reassignment).</p>:<p>Listed price {formatServicePrice(service.price)}. This enquiry does not collect payment.</p>}
+              </fieldset>
               <div>
                 <label htmlFor={`booking-notes-${service.id}`} className="market-booking-label">Notes (optional)</label>
                 <Textarea
@@ -205,22 +215,23 @@ const ServiceCard = ({ service, user, paymentConfig }) => {
                   rows="3"
                 />
               </div>
-              <div className="market-booking-note"><label className="flex items-start gap-2"><input type="checkbox" className="mt-1 shrink-0" data-testid="allow-partner-reassignment" checked={allowPartnerReassignment} disabled={loading} onChange={e=>setAllowPartnerReassignment(e.target.checked)}/><span>Allow Endless Path to assign another provider for this exact service at the same price.</span></label><p className="mt-2 text-xs">Optional, for the unpaid booking enquiry only. Leave this unchecked to request the listed provider. It does not apply to any paid checkout.</p></div>
+              {bookingMethod==='enquiry'&&<div className="market-booking-note"><label className="flex items-start gap-2"><input type="checkbox" className="mt-1 shrink-0" data-testid="allow-partner-reassignment" checked={allowPartnerReassignment} disabled={loading} onChange={e=>setAllowPartnerReassignment(e.target.checked)}/><span>Allow Endless Path to assign another provider for this exact service at the same price.</span></label><p className="mt-2 text-xs">Optional, for the unpaid booking enquiry only. Leave this unchecked to request the listed provider. It does not apply to any paid checkout or cash booking.</p></div>}
               <Button
                 onClick={handleBooking}
                 data-testid="confirm-booking-btn"
                 disabled={loading}
                 className="market-button market-button-primary w-full"
               >
-                {loading ? 'Booking...' : 'Send booking enquiry'}
+                {loading ? 'Booking...' : bookingMethod==='cash'?'Request cash booking':'Send booking enquiry'}
               </Button>
-              {paymentConfig.booking&&paymentConfig.mode==='sandbox'&&<><Button disabled={loading||service.price<1} onClick={handlePaidBooking} className="market-button market-button-outline w-full" data-testid="cashfree-booking-btn">Pay {formatServicePrice(service.price)} (sandbox)</Button><p className="market-sandbox-note">Test checkout only; no money collected.</p></>}
+              <p className="market-booking-note">Card / UPI: separate secure Cashfree checkout, only when available.</p>
+              {paymentConfig.booking&&paymentConfig.mode==='sandbox'&&<><Button disabled={loading||service.price<1} onClick={handlePaidBooking} className="market-button market-button-outline w-full" data-testid="cashfree-booking-btn">Card / UPI · {formatServicePrice(service.price)} (sandbox test)</Button><p className="market-sandbox-note">Test checkout only; no money collected.</p></>}
               {paymentConfig.booking&&paymentConfig.mode==='production'&&paymentEligible&&<>
                 <div className="market-booking-note"><label><input type="checkbox" checked={acceptPolicy} onChange={e=>setAcceptPolicy(e.target.checked)}/> I have read the <a href={paymentConfig.terms_url} target="_blank" rel="noreferrer" className="underline">booking terms</a> and <a href={paymentConfig.refund_policy_url} target="_blank" rel="noreferrer" className="underline">refund policy</a>.</label></div>
-                <Button disabled={loading||service.price<1||!acceptPolicy||!address.trim()} onClick={handlePaidBooking} className="market-button market-button-outline w-full" data-testid="cashfree-booking-btn">Pay {formatServicePrice(service.price)} securely</Button>
+                <Button disabled={loading||service.price<1||!acceptPolicy||!address.trim()} onClick={handlePaidBooking} className="market-button market-button-outline w-full" data-testid="cashfree-booking-btn">Card / UPI · Pay {formatServicePrice(service.price)} securely</Button>
                 <p className="market-booking-note">Payment is confirmed by Cashfree before a booking request is created. Provider acceptance is separate. Contact support for paid booking issues; do not pay twice.</p>
               </>}
-              {paymentConfig.mode==='production'&&(!paymentConfig.booking||!paymentEligible)&&<p className="market-booking-note">Online payment is not enabled for this service or account. You can send an enquiry.</p>}
+              {(!paymentConfig.booking||!['sandbox','production'].includes(paymentConfig.mode)||(paymentConfig.mode==='production'&&!paymentEligible))&&<p className="market-booking-note" data-testid="digital-unavailable">Card / UPI is not enabled for this service or account. Use an enquiry or eligible cash booking.</p>}
             </div>
           </DialogContent>
         </Dialog>

@@ -5,6 +5,7 @@ import { useAuth, API, apiErrorMessage } from '../context/AuthContext';
 
 const descriptions = {
   active_booking: 'Open booking(s) still need resolution.',
+  unresolved_cash_record: 'An unresolved cash statement or dispute still needs support review.',
   unresolved_checkout: 'Checkout(s) are not yet reconciled.',
   unresolved_live_checkout: 'A real checkout remains unreconciled.',
   live_payment_reconciliation: 'Captured payment requires financial review before deletion.',

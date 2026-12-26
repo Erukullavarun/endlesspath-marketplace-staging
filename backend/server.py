@@ -1,4 +1,4 @@
-from fastapi import FastAPI, APIRouter, HTTPException, Depends, status, Request
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, status, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from dotenv import load_dotenv
@@ -9,10 +9,12 @@ import logging
 import razorpay
 import cashfree_sandbox
 import cashfree_live
+import cash_booking
 import otp_login
 import booking_assignment
 import cashfree_webhook
 import account_deletion
+import booking_tracking
 from cashfree_checkout import CheckoutRequest, create_checkout, confirm_checkout
 import re
 import secrets
@@ -318,10 +320,7 @@ async def get_my_services(current_user: dict = Depends(get_current_user)):
     return result
 
 def booking_customer_view(b):
-    fields = {k:v for k,v in b.items() if k not in ("_id", "assignment_audit", "assignment_service_snapshot", "assignment_version")} 
-    location = fields.get("provider_location")
-    if fields.get("status") not in ("on_the_way", "in_progress") or (location and datetime.fromisoformat(location["updated_at"]) < datetime.now(timezone.utc) - timedelta(minutes=15)):
-        fields.pop("provider_location", None)
+    fields = {k:v for k,v in b.items() if k not in ("_id", "assignment_audit", "assignment_service_snapshot", "assignment_version", "cash_provider_report", "cash_customer_acknowledgement", "cash_admin_reconciliation", "customer_job_pin", "provider_live_session", "provider_live_location", "provider_location", "tracking_last_started_at", "tracking_last_sample_at", "location_consent_epoch")}
     fields.setdefault("timeline", [{"status": fields["status"], "at": fields["created_at"]}])
     fields.setdefault("tracking_reference", "EP-" + str(b["_id"])[-12:].upper())
     return BookingResponse(id=str(b["_id"]), **fields)
@@ -382,9 +381,16 @@ async def create_booking(
             raise ValueError("past date")
     except (ValueError, TypeError):
         raise HTTPException(status_code=422, detail="Select a future booking time")
+    if booking_data.payment_method=="cash" and booking_data.allow_partner_reassignment:
+        raise HTTPException(422, "Cash booking keeps the selected partner; reassignment consent is for unpaid enquiries only")
     assignment_scope = booking_assignment.snapshot(service)
     if booking_data.allow_partner_reassignment and assignment_scope is None:
         raise HTTPException(409, "Service details are incomplete; choose a different service before allowing reassignment")
+    cash_fields = {}
+    if booking_data.payment_method == "cash":
+        cash_fields = cash_booking.creation_fields(service["price"])
+        if not await db.users.find_one({"_id": document_id(service["provider_id"]), "role": "provider", "is_active": True}, {"_id": 1}):
+            raise HTTPException(409, "Service provider is unavailable")
     has_active_subscription = await db.subscriptions.find_one({
         "user_id": current_user["sub"], "is_active": True,
         "end_date": {"$gte": datetime.now(timezone.utc).isoformat()}
@@ -411,6 +417,7 @@ async def create_booking(
         "partner_assigned_by_admin": False,
         "assignment_service_snapshot": assignment_scope,
         "assignment_version": 0,
+        **cash_fields,
         "price": service["price"],
         "tracking_reference": "EP-" + secrets.token_hex(6).upper(),
         "timeline": [{"status": "pending", "at": datetime.now(timezone.utc).isoformat()}],
@@ -427,18 +434,20 @@ async def create_booking(
     return BookingResponse(id=str(result.inserted_id), **booking_dict)
 
 @api_router.get("/bookings/customer/me", response_model=List[BookingResponse])
-async def get_my_bookings(current_user: dict = Depends(get_current_user)):
+async def get_my_bookings(response: Response, current_user: dict = Depends(get_current_user)):
+    response.headers["Cache-Control"]="no-store, private"
     if current_user.get("role") != UserRole.CUSTOMER:
         raise HTTPException(status_code=403, detail="Customer access required")
     bookings = await db.bookings.find({"customer_id": current_user["sub"]}).to_list(100)
-    return [booking_customer_view(b) for b in bookings]
+    return [booking_customer_view(b).model_copy(update=await booking_tracking.tracking_view(db,b,"customer")) for b in bookings]
 
 @api_router.get("/bookings/provider/me", response_model=List[BookingResponse])
-async def get_provider_bookings(current_user: dict = Depends(get_current_user)):
+async def get_provider_bookings(response: Response, current_user: dict = Depends(get_current_user)):
+    response.headers["Cache-Control"]="no-store, private"
     if current_user.get("role") != UserRole.PROVIDER:
         raise HTTPException(status_code=403, detail="Provider access required")
     bookings = await db.bookings.find({"provider_id": current_user["sub"]}).to_list(100)
-    return [booking_customer_view(b) for b in bookings]
+    return [booking_customer_view(b).model_copy(update=await booking_tracking.tracking_view(db,b,"provider")) for b in bookings]
 
 @api_router.patch("/bookings/{booking_id}/status")
 async def update_booking_status(
@@ -474,21 +483,46 @@ async def update_booking_status(
     if role == UserRole.PROVIDER and requested == BookingStatus.ACCEPTED:
         await booking_assignment.recheck_assigned_acceptance(db, booking)
     update_data = {"status": requested}
+    if booking.get("payment_mode") == "cash" and requested in ("cancelled", "rejected"):
+        if booking.get("payment_status") != cash_booking.DUE:
+            raise HTTPException(409, "Cash record requires support review before cancellation")
+        update_data["payment_status"] = cash_booking.CANCELLED
     if requested == BookingStatus.COMPLETED:
         update_data["completed_at"] = datetime.now(timezone.utc).isoformat()
     update = {"$set": update_data, "$push": {"timeline": {"status": requested, "at": datetime.now(timezone.utc).isoformat()}}}
     if requested in ("completed", "cancelled", "rejected"):
-        update["$unset"] = {"provider_location": ""}
+        update["$unset"] = {"provider_location": "", "customer_job_pin": "", "provider_live_session": "", "tracking_last_sample_at": "", "tracking_last_started_at": ""}
     selector = {"_id": booking_obj_id, "status": current}
     if role == UserRole.PROVIDER:
         selector["provider_id"] = current_user["sub"]
         selector["assignment_version"] = booking.get("assignment_version", {"$exists": False})
+    if booking.get("payment_mode") == "cash":
+        selector.update({"payment_mode": "cash", "payment_status": booking.get("payment_status")})
     changed = await db.bookings.update_one(selector, update)
     if not changed.modified_count:
         raise HTTPException(status_code=409, detail="Booking changed; refresh and retry")
+    if requested in ("completed", "cancelled", "rejected"):
+        # Access is already revoked atomically by status/session change; TTL also bounds orphaned GPS points.
+        try:
+            await db.booking_tracking_points.delete_many({"booking_id": str(booking_obj_id)})
+            await db.booking_job_pins.delete_one({"_id": booking_obj_id})
+        except Exception:
+            logger.warning("Tracking cleanup will expire through TTL")
     if requested == BookingStatus.COMPLETED:
         await db.provider_profiles.update_one({"user_id": booking["provider_id"]}, {"$inc": {"completed_jobs": 1}})
     return {"status": "updated"}
+
+@api_router.patch("/bookings/{booking_id}/cash/report")
+async def report_cash(booking_id: str, data: cash_booking.CashAmount, user: dict = Depends(get_current_user)):
+    return await cash_booking.report(db, booking_id, data, user)
+
+@api_router.patch("/bookings/{booking_id}/cash/acknowledge")
+async def acknowledge_cash(booking_id: str, data: cash_booking.CashAcknowledgement, user: dict = Depends(get_current_user)):
+    return await cash_booking.acknowledge(db, booking_id, data, user)
+
+@api_router.patch("/admin/bookings/{booking_id}/cash/reconcile")
+async def reconcile_cash(booking_id: str, data: cash_booking.CashAmount, user: dict = Depends(get_current_user)):
+    return await cash_booking.reconcile(db, booking_id, data, user)
 
 @api_router.put("/bookings/{booking_id}/location")
 async def share_location(booking_id: str, data: ProviderLocationUpdate, user: dict = Depends(get_current_user)):
@@ -497,12 +531,20 @@ async def share_location(booking_id: str, data: ProviderLocationUpdate, user: di
     # Approximate position only, shared manually for this active booking.
     if not math.isfinite(data.latitude) or not math.isfinite(data.longitude):
         raise HTTPException(422, "Invalid coordinates")
-    result = await db.bookings.update_one({"_id": document_id(booking_id), "provider_id": user["sub"],
-        "status": {"$in": ["on_the_way", "in_progress"]}}, {"$set": {"provider_location": {
+    query={"_id": document_id(booking_id), "provider_id": user["sub"], "status": {"$in": ["on_the_way", "in_progress"]}}
+    active=await db.bookings.find_one(query)
+    if not active:raise HTTPException(404,"Active assigned booking not found")
+    await booking_tracking.require_location_allowed(db,active)
+    query["location_consent_epoch"]=active.get("location_consent_epoch",{"$exists":False})
+    result = await db.bookings.update_one(query, {"$set": {"provider_location": {
         "latitude": round(data.latitude, 3), "longitude": round(data.longitude, 3),
         "updated_at": datetime.now(timezone.utc).isoformat()}}})
     if not result.matched_count:
         raise HTTPException(404, "Active assigned booking not found")
+    latest=await db.bookings.find_one(query)
+    if not latest or await booking_tracking.location_blocked(db,latest):
+        await db.bookings.update_one({"_id":document_id(booking_id),"provider_id":user["sub"]},{"$unset":{"provider_location":""}})
+        raise HTTPException(409,"Location sharing no longer available")
     return {"status": "shared"}
 
 @api_router.delete("/bookings/{booking_id}/location")
@@ -523,6 +565,7 @@ async def admin_bookings(user: dict = Depends(get_current_user)):
     return [{"id": str(b["_id"]), "tracking_reference": b.get("tracking_reference", "EP-" + str(b["_id"])[-12:].upper()),
              "customer_name": b["customer_name"], "provider_name": b["provider_name"], "service_title": b["service_title"],
              "status": b["status"], "payment_status": b.get("payment_status", "unpaid"), "payment_mode": b.get("payment_mode"), "price": b.get("price"),
+             "cash_expected_amount_paise": b.get("cash_expected_amount_paise"),
              "scheduled_date": b["scheduled_date"], "provider_id": b["provider_id"],
              "assignment_version": b.get("assignment_version", 0),
              "allow_partner_reassignment": b.get("allow_partner_reassignment") is True,
@@ -902,6 +945,7 @@ async def cashfree_resume(order_id: str,request: Request,user: dict=Depends(get_
     return await create_checkout(db,cashfree_sandbox,CheckoutRequest(**record["request"]),user)
 
 account_deletion.install(api_router, lambda: db, get_current_user, verify_password, document_id)
+api_router.include_router(booking_tracking.create_router(lambda: db, get_current_user, document_id))
 app.include_router(api_router)
 
 app.add_middleware(
@@ -914,6 +958,7 @@ app.add_middleware(
 
 @app.on_event("startup")
 async def startup_event():
+    await booking_tracking.ensure_tracking_indexes(db)
     await db.users.create_index("email", unique=True)
     await db.account_deletion_requests.create_index([("status", 1), ("requested_at", 1)])
     await db.account_deletion_reauth_limits.create_index("expires_at", expireAfterSeconds=0)

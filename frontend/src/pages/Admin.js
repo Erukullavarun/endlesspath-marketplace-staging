@@ -1,3 +1,4 @@
+import {CashBookingRecord} from '../components/CashBookingRecord';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import axios from 'axios';
 import { Users, Briefcase, DollarSign, TrendingUp, Check, X } from 'lucide-react';
@@ -378,12 +379,13 @@ export const AdminBookings = () => {
   return <main className="min-h-screen py-8 pb-24 max-w-7xl mx-auto px-4">
     <h1 className="text-3xl md:text-4xl font-heading font-bold gradient-text mb-4">Booking & payment records</h1>
     <WorkspaceNav role="admin" current="/admin/bookings"/>
-    <div className="flex flex-wrap gap-2 justify-between items-center mb-4"><p className="text-sm text-slate-400">Payment records are read-only. Only eligible unpaid booking enquiries with customer consent can be assigned to another partner. Payment states are recorded values, not proof of bank settlement or payout.</p><Button onClick={refresh} disabled={refreshing} data-testid="admin-booking-refresh" className="btn-secondary">{refreshing?'Refreshing…':'Refresh'}</Button></div>
+    <div className="flex flex-wrap gap-2 justify-between items-center mb-4"><p className="text-sm text-slate-400">Digital payment records are read-only. Cash reconciliation records matching statements, not verified payment. Only eligible unpaid booking enquiries with customer consent can be assigned to another partner. Payment states are recorded values, not proof of bank settlement or payout.</p><Button onClick={refresh} disabled={refreshing} data-testid="admin-booking-refresh" className="btn-secondary">{refreshing?'Refreshing…':'Refresh'}</Button></div>
     {error&&<p role="alert" className="text-red-300 mb-4">{error} {bookings.length?'Displayed records may be stale. ':''}<button className="underline" onClick={refresh}>Retry</button></p>}
     {loading?<p role="status">Loading bookings…</p>:error&&!bookings.length?null:<BookingQueue bookings={bookings} renderBooking={b=><article className="glass-card p-4 md:p-5 space-y-3" data-testid="admin-booking-record" key={b.id}>
       <div className="flex flex-wrap justify-between gap-2 items-start"><div className="min-w-0"><h2 className="font-semibold break-words">{b.service_title || 'Unnamed service'}</h2><p className="text-xs text-slate-400 break-all">Reference: {b.tracking_reference || b.id}</p></div><span className="rounded-full bg-violet-950 border border-violet-800 text-xs px-3 py-1">{bookingStatusLabel(b.status)}</span></div>
       <div className="grid sm:grid-cols-2 gap-2 text-sm"><p className="text-slate-300 break-words">Customer: {b.customer_name || 'Not available'}</p><p className="text-slate-300 break-words">Provider: {b.provider_name || 'Not available'}</p><p className="text-slate-300">Scheduled: {scheduleLabel(b.scheduled_date)}</p><p className="text-slate-300">{servicePriceLabel(b.price)}</p></div>
       <p className="text-sm text-amber-200" data-testid="admin-booking-payment">Payment: {paymentLabel(b)}</p>
+      <CashBookingRecord booking={b} role="admin" refresh={refreshAfterAssignment} disabled={!!error||refreshing||busyAssignmentIds.has(b.id)}/>
       {b.partner_assigned_by_admin===true&&<p className="text-xs text-violet-300 font-medium">Assigned by Endless Path</p>}
       {canAssignPartner(b)&&<PartnerAssignmentControl key={`${b.id}:${b.provider_id}:${b.assignment_version}`} booking={b} disabled={!!error||refreshing} mutationBusy={busyAssignmentIds.has(b.id)} performAssignment={performAssignment} refreshRecords={refreshAfterAssignment}/>}
     </article>}/>}

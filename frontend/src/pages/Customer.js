@@ -5,6 +5,8 @@ import { API, useAuth, apiErrorMessage } from '../context/AuthContext';
 import {newCashfreeCheckout,getCashfreeConfig,disabledCashfree} from '../lib/cashfree';
 import {PendingCheckouts} from '../components/PendingCheckouts';
 import {BookingTimeline,useBookingFeed,statusLabel} from '../components/BookingTracking';
+import {CashBookingRecord} from '../components/CashBookingRecord';
+import {CustomerJobPin} from '../components/LiveBookingLocation';
 import { toast } from 'sonner';
 import { Button } from '../components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '../components/ui/dialog';
@@ -217,7 +219,7 @@ export const CustomerBookings = () => {
         ) : (
           <div className="space-y-4">
             {bookings.map((booking) => (
-              <BookingCard key={booking.id} booking={booking} fetchBookings={fetchBookings} />
+              <BookingCard key={booking.id} booking={booking} fetchBookings={fetchBookings} cashDisabled={loading||!!error} />
             ))}
           </div>
         )}
@@ -226,7 +228,7 @@ export const CustomerBookings = () => {
   );
 };
 
-const BookingCard = ({ booking, fetchBookings }) => {
+const BookingCard = ({ booking, fetchBookings, cashDisabled }) => {
   const [reviewOpen, setReviewOpen] = useState(false);
   const [rating, setRating] = useState(5);
   const [comment, setComment] = useState('');
@@ -268,7 +270,9 @@ const BookingCard = ({ booking, fetchBookings }) => {
         {booking.notes && <p className="text-slate-400">Notes: {booking.notes}</p>}
       </div>
 
-      <BookingTimeline booking={booking} showLocation />
+      <BookingTimeline booking={booking} showLocation showJobPin />
+      <CustomerJobPin booking={booking} refresh={fetchBookings} />
+      <CashBookingRecord booking={booking} role="customer" refresh={fetchBookings} disabled={cashDisabled}/>
       {booking.status === 'completed' && (
         <div className="mt-4 pt-4 border-t border-slate-800">
           <Dialog open={reviewOpen} onOpenChange={setReviewOpen}>

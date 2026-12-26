@@ -49,6 +49,8 @@ async def blockers(db, account_id):
     ids = {"$or": [{"customer_id": account_id}, {"provider_id": account_id}]}
     if await db.bookings.find_one({**ids, "status": {"$nin": list(TERMINAL_BOOKING)}}, {"_id": 1}):
         items.append("active_booking")
+    if await db.bookings.find_one({**ids, "payment_mode": "cash", "payment_status": {"$nin": ["cash_cancelled", "cash_reconciled_record"]}}, {"_id": 1}):
+        items.append("unresolved_cash_record")
     if await db.cashfree_orders.find_one({"$or": [{"user_id": account_id}, {"booking.provider_id": account_id}], "status": {"$nin": ["fulfilled", "closed"]}}, {"_id": 1}):
         items.append("unresolved_checkout")
     # Production orders are deliberately held in a different ledger. Treat every
@@ -138,6 +140,14 @@ def install(router, db_getter, auth, verify_password, document_id):
             # Existing request (simultaneous duplicate) is idempotent.
             pass
         await db.account_deletion_requests.update_one({"_id": account_id, "status": "withdrawn"}, {"$set": {"status": PENDING, "requested_at": stamp}, "$unset": {"withdrawn_at": ""}})
+        # Request is already durable. Remove location while preserving all financial/history records.
+        # If cleanup fails, reads/updates remain fenced until a withdrawal retry can clean it.
+        try:
+            from booking_tracking import revoke_account
+            await revoke_account(db, account_id)
+        except Exception:
+            # No coordinates or identifiers in logs; request remains recorded.
+            pass
         return await status_view(db, account_id)
 
     @router.post("/auth/account-deletion/withdraw")
@@ -145,6 +155,13 @@ def install(router, db_getter, auth, verify_password, document_id):
         no_cache(response)
         db = db_getter()
         account_id = await reverify(db, user, data.password)
+        # Do not let a failed cleanup revive a stale location on withdrawal.
+        if await pending(db,account_id):
+            from booking_tracking import revoke_account
+            try:
+                await revoke_account(db,account_id)
+            except Exception:
+                raise HTTPException(503,"Cannot safely restore location permissions yet. Please retry.")
         await db.account_deletion_requests.update_one({"_id": account_id, "status": PENDING}, {"$set": {"status": "withdrawn", "withdrawn_at": now()}})
         return await status_view(db, account_id)
 

@@ -1,3 +1,4 @@
+import {CashBookingRecord} from '../components/CashBookingRecord';
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import { DollarSign, Briefcase, Star, TrendingUp, Plus } from 'lucide-react';
@@ -9,6 +10,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { Input } from '../components/ui/input';
 import { Textarea } from '../components/ui/textarea';
 import { BookingQueue, WorkspaceNav, WorkspaceCredit, scheduleLabel, paymentLabel, servicePriceLabel } from '../components/OperationsQueue';
+import { FinishServiceGesture } from '../components/FinishServiceGesture';
 
 export const ProviderDashboard = () => {
   const { user } = useAuth();
@@ -315,14 +317,20 @@ export const ProviderBookings = () => {
   const inflight=useRef(false);
 
   const updateStatus = async (bookingId, status) => {
-    if(inflight.current || loading || error) return;
+    if(inflight.current || loading || error) return false;
     inflight.current=true;setUpdating(true);
     try {
-      await axios.patch(`${API}/bookings/${bookingId}/status`, { status });
+      const response=await axios.patch(`${API}/bookings/${bookingId}/status`, { status });
+      if(status==='completed'&&response.data?.status!=='updated'){
+        toast.error('The server did not confirm completion. Refresh and check the booking.');
+        await fetchBookings();return false;
+      }
       toast.success('Status updated successfully!');
-      await fetchBookings();
+      await fetchBookings();return true;
     } catch (error) {
       toast.error(apiErrorMessage(error,'Unable to update booking status'));
+      if(status==='completed')await fetchBookings();
+      return false;
     }finally{inflight.current=false;setUpdating(false);}
   };
 
@@ -363,7 +371,8 @@ export const ProviderBookings = () => {
 
                 <p className="text-sm text-slate-300 mb-2">{servicePriceLabel(booking.price)}</p>
                 <p className="text-sm text-amber-200" data-testid="provider-booking-payment">Payment: {paymentLabel(booking)}</p>
-                <BookingTimeline booking={booking} showPayment={false}/>
+                <BookingTimeline booking={booking} showPayment={false} showJobPin/>
+                <CashBookingRecord booking={booking} role="provider" refresh={fetchBookings} disabled={loading||updating||!!error}/>
                 {!error&&<ProviderLocation booking={booking} refresh={fetchBookings} />}
                 {booking.status === 'pending' && (
                   <div className="flex gap-3">
@@ -386,12 +395,13 @@ export const ProviderBookings = () => {
                   </div>
                 )}
 
-                {['accepted','on_the_way','in_progress'].includes(booking.status) && (
-                  <Button disabled={updating||!!error} onClick={()=>updateStatus(booking.id, {accepted:'on_the_way', on_the_way:'in_progress', in_progress:'completed'}[booking.status])}
+                {['accepted','on_the_way'].includes(booking.status) && (
+                  <Button disabled={updating||!!error} onClick={()=>updateStatus(booking.id, {accepted:'on_the_way', on_the_way:'in_progress'}[booking.status])}
                     data-testid={`advance-${booking.id}`} className="btn-primary w-full mt-3">
-                    {{accepted:'On the way',on_the_way:'Start service',in_progress:'Mark as completed'}[booking.status]}
+                    {{accepted:'Begin travel / On the way',on_the_way:'Arrived / Start service'}[booking.status]}
                   </Button>
                 )}
+                {booking.status==='in_progress'&&<FinishServiceGesture booking={booking} disabled={updating||!!error} onFinish={()=>updateStatus(booking.id,'completed')}/>}
               </div>
             )}/>
         )}

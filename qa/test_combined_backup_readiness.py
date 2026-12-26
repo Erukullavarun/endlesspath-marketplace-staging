@@ -102,3 +102,14 @@ def test_rejected_release_control_file(sample,tmp_path):
     target=fresh()
     with pytest.raises(ValueError,match='allowed fictional'):restore(changed,target)
     assert not target.list_collection_names()
+
+def test_location_never_copied_into_fictional_backup_or_restore(sample):
+    source,archive,manifest=sample;target=fresh();restore(archive,target);verify(source,target,manifest)
+    assert source.bookings.find_one()["provider_location"]["latitude"]==0.123
+    row=target.bookings.find_one()
+    assert LOCATION_PRIVATE.isdisjoint(row)
+    assert "booking_tracking_points" not in target.list_collection_names()
+    assert "booking_job_pins" not in target.list_collection_names()
+    assert manifest["excluded_location_fields"]==sorted(LOCATION_PRIVATE)
+    with ZipFile(archive) as z:
+        assert b"fictional-session" not in z.read("bookings.json")

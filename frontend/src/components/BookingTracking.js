@@ -3,11 +3,12 @@ import axios from 'axios';
 import {API, apiErrorMessage} from '../context/AuthContext';
 import {Button} from './ui/button';
 import {toast} from 'sonner';
+import {LiveLocationReadout,LiveProviderTracking} from "./LiveBookingLocation";
 import {paymentLabel} from './OperationsQueue';
 
 const labels = {pending:'Requested', accepted:'Accepted', on_the_way:'On the way', in_progress:'In progress', completed:'Completed', rejected:'Rejected', cancelled:'Cancelled'};
 export const statusLabel = value => labels[value] || value;
-export function BookingTimeline({booking, showLocation=false, showPayment=true}) {
+export function BookingTimeline({booking, showLocation=false, showPayment=true, showJobPin=false}) {
   const events=booking.timeline || [];
   return <section className="mt-4 border-t border-slate-800 pt-3 text-sm" data-testid="booking-tracking">
     <p className="font-semibold">Tracking: {booking.tracking_reference || booking.id}</p>
@@ -17,6 +18,7 @@ export function BookingTimeline({booking, showLocation=false, showPayment=true})
     <ol className="mt-2 space-y-1" aria-label="Booking timeline">
       {events.map((event,i)=><li key={i} className="text-slate-300">{statusLabel(event.status)} · {new Date(event.at).toLocaleString()}</li>)}
     </ol>
+    <LiveLocationReadout pin={booking.customer_job_pin} point={booking.provider_live_location} status={booking.status} showLive={showLocation} showPin={showJobPin}/>
     {showLocation && booking.provider_location && <p className="mt-3 text-cyan-300">Provider shared approximate location: {booking.provider_location.latitude}, {booking.provider_location.longitude} · updated {new Date(booking.provider_location.updated_at).toLocaleTimeString()}</p>}
   </section>;
 }
@@ -49,8 +51,10 @@ export function useBookingFeed(role) {
   useEffect(()=>{
     mounted.current=true;
     refresh();
-    const timer=setInterval(refresh,15000);
-    return ()=>{mounted.current=false;clearInterval(timer);};
+    const foregroundRefresh=()=>{if(document.visibilityState!=='hidden')void refresh();};
+    const timer=setInterval(foregroundRefresh,15000);
+    document.addEventListener('visibilitychange',foregroundRefresh);
+    return ()=>{mounted.current=false;clearInterval(timer);document.removeEventListener('visibilitychange',foregroundRefresh);};
   },[refresh]);
   return {bookings,loading,error,refresh};
 }
@@ -75,12 +79,13 @@ export function ProviderLocation({booking,refresh}) {
     catch(error){toast.error(apiErrorMessage(error,'Unable to stop sharing'));}
     finally{setBusy(false);}
   };
-  if(!['on_the_way','in_progress'].includes(booking.status)) return null;
+  if(!['on_the_way','in_progress'].includes(booking.status)||booking.location_sharing_blocked===true) return null;
   return <div className="my-3 p-3 border border-slate-700 rounded">
     <p className="text-sm mb-2">Optional: share your approximate current location with only this booking's customer. No background tracking.</p>
     <div className="flex flex-wrap gap-2">
       <Button disabled={busy} onClick={share}>Share my current location</Button>
       {booking.provider_location && <Button disabled={busy} onClick={stop}>Stop sharing</Button>}
     </div>
+    <LiveProviderTracking booking={booking} refresh={refresh} disabled={busy}/>
   </div>;
 }

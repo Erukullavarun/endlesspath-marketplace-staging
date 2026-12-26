@@ -174,10 +174,17 @@ async def assign(db, booking_id, data, admin_id):
         },
         "$inc": {"assignment_version": 1},
         "$push": {"assignment_audit": audit},
-        "$unset": {"provider_location": ""},
+        "$unset": {"provider_location": "", "customer_job_pin": "", "provider_live_location":"", "provider_live_session":"", "tracking_last_sample_at":"", "tracking_last_started_at":""},
     })
     if not result.modified_count:
         raise HTTPException(409, "Booking changed; refresh and retry")
+    # A pin was consented for the previous assignment only. Versioned pin reads
+    # immediately deny access to stale rows even if physical TTL cleanup fails.
+    try:
+        await db.booking_job_pins.delete_many({"_id":booking["_id"],"assignment_version":{"$lte":version}})
+        await db.booking_tracking_points.delete_many({"booking_id":str(booking["_id"]),"provider_id":booking["provider_id"]})
+    except Exception:
+        pass
     return {
         "booking_id": str(booking["_id"]), "provider_id": service["provider_id"],
         "provider_name": partner["full_name"], "assignment_version": version + 1,

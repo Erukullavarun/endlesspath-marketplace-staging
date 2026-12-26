@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import {cashStatusLabel} from '../lib/cashRecords';
 
 const BOOKING_STATUSES = {
   pending: 'Requested', accepted: 'Accepted', on_the_way: 'On the way', in_progress: 'In progress',
@@ -31,6 +32,7 @@ export function bookingStatusLabel(status) { return BOOKING_STATUSES[status] || 
 // No provider payout or settlement data exists. Label the recorded state, not a financial conclusion.
 export function paymentLabel(booking) {
   const status=booking?.payment_status;
+  if(booking?.payment_mode==='cash')return cashStatusLabel(status);
   const sandbox=booking?.payment_mode==='cashfree_sandbox';
   if (sandbox && status==='paid') return 'Sandbox paid (no real money)';
   if (sandbox && status==='pending') return 'Sandbox payment pending (no real money)';
