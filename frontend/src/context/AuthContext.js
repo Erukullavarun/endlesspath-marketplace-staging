@@ -1,5 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import axios from 'axios';
+import {getPublicRiskClient} from '../lib/publicRiskClient';
+import {riskProof,validChallenge,MOBILE_CONSENT} from '../lib/publicMobile';
 import {isPilotActivation,pilotClientRequestId,clearPilotBrowserSeed} from '../lib/phonePilotRetry';
 
 const AuthContext = createContext(null);
@@ -23,12 +25,15 @@ export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
   const [qaLoginOnly,setQaLoginOnly]=useState(false);
+  const [publicMobileAvailable,setPublicMobileAvailable]=useState(false);
+  const publicRisk=useRef(null),publicEpoch=useRef(0);
   const sessionToken = useRef(null);
   const directActivation=useRef(null),directAttempt=useRef(null);
   const [phonePilotDirect,setPhonePilotDirect]=useState(false);
   const logout = useCallback(() => {
     // Foreground GPS controller stops synchronously before credentials are cleared.
     window.dispatchEvent(new Event('endlesspath:logout'));
+    publicEpoch.current+=1;
     sessionToken.current = null;
     localStorage.removeItem('token');
     delete axios.defaults.headers.common.Authorization;
@@ -109,7 +114,33 @@ export const AuthProvider = ({ children }) => {
     directAttempt.current=null;
     return acceptSession(data);
   };
-  const register = async (userData) => (await axios.post(`${API}/auth/register`, userData)).data;
-  return <AuthContext.Provider value={{user, loading, qaLoginOnly, phonePilotDirect, login, confirmOtp, phonePilotCapability, beginPhonePilot, confirmPhonePilot, register, logout, refetchUser: fetchUser}}>{children}</AuthContext.Provider>;
+  useEffect(()=>{
+    let active=true,client=null;
+    try {client=getPublicRiskClient();if(client?.ready?.()!==true||typeof client.acquire!=='function')return;}
+    catch{return;}
+    axios.get(`${API}/auth/mobile-signup/capability`).then(({data})=>{
+      if(active&&data?.enabled===true&&client.configure?.(data.risk)===true){publicRisk.current=client;setPublicMobileAvailable(true);}
+    }).catch(()=>{});
+    return()=>{active=false;publicRisk.current=null;};
+  },[]);
+  const publicBegin=async(purpose,phone,nonce,signal)=>{
+    const client=publicRisk.current;
+    if(!['signup','signin'].includes(purpose)||!client||qaLoginOnly)throw new Error('Mobile verification unavailable');
+    const epoch=publicEpoch.current,token=await riskProof(client,purpose+'-begin',{phone,client_nonce:nonce},signal);
+    if(signal?.aborted||epoch!==publicEpoch.current||publicRisk.current!==client)throw new Error('Verification changed');
+    const {data}=await axios.post(`${API}/auth/mobile-${purpose}/begin`,{phone,client_nonce:nonce,consent:true,consent_version:MOBILE_CONSENT,risk_token:token},{signal});
+    if(signal?.aborted||epoch!==publicEpoch.current||!validChallenge(data))throw new Error('Verification unavailable');
+    return data;
+  };
+  const publicVerify=async(purpose,payload,signal)=>{
+    const client=publicRisk.current;
+    if(!['signup','signin'].includes(purpose)||!client||qaLoginOnly)throw new Error('Mobile verification unavailable');
+    const epoch=publicEpoch.current,token=await riskProof(client,purpose+'-verify',payload,signal);
+    if(signal?.aborted||epoch!==publicEpoch.current||publicRisk.current!==client)throw new Error('Verification changed');
+    const {data}=await axios.post(`${API}/auth/mobile-${purpose}/verify`,{...payload,risk_token:token},{signal});
+    if(signal?.aborted||epoch!==publicEpoch.current||data?.verified!==true||data?.user?.role!=='customer'||typeof data.access_token!=='string'||!data.access_token)throw new Error('Unable to verify account');
+    return acceptSession(data);
+  };
+  return <AuthContext.Provider value={{user, loading, qaLoginOnly, phonePilotDirect, login, confirmOtp, phonePilotCapability, beginPhonePilot, confirmPhonePilot, publicMobileAvailable:publicMobileAvailable&&!qaLoginOnly, publicBegin, publicVerify, logout, refetchUser: fetchUser}}>{children}</AuthContext.Provider>;
 };
 export { API };

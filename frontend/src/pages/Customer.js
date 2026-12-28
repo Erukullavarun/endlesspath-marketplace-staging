@@ -72,7 +72,7 @@ export const CustomerDashboard = () => {
         <p className="text-sm text-amber-300 mb-3">{paymentConfig.mode==='sandbox'?'Sandbox payments only. No real money collected.':paymentConfig.mode==='production'?'Online checkout is available only for approved physical services; digital subscriptions are not enabled.':'Online payments are not enabled.'}</p>
         <PendingCheckouts key={checkoutVersion} onPaid={async()=>{await fetchSubscription();await fetchRecentBookings();await refetchUser();}} />
         <div className="grid md:grid-cols-3 gap-6 mb-8">
-          <div className="glass-card p-6">
+          {paymentConfig.booking_credits_required===true && <div className="glass-card p-6">
             <div className="flex items-center justify-between mb-4">
               <div className="w-12 h-12 rounded-full bg-gradient-to-r from-violet-500 to-cyan-500 flex items-center justify-center">
                 <CreditCard className="text-white" size={24} />
@@ -81,7 +81,7 @@ export const CustomerDashboard = () => {
             </div>
             <p className="text-3xl font-bold gradient-text">{user?.credits || 0}</p>
             <p className="text-slate-400 text-sm">Credits</p>
-          </div>
+          </div>}
 
           <div className="glass-card p-6">
             <div className="flex items-center justify-between mb-4">
@@ -113,7 +113,7 @@ export const CustomerDashboard = () => {
 
         <section className="glass-card p-5 md:p-8 mb-8" id="membership-plans" data-testid="membership-plans" aria-label="Membership plans">
           <h2 className="text-2xl font-heading font-bold mb-2">Choose your membership</h2>
-          <p className="text-sm text-slate-400 mb-5">Normal service booking and payment are available without a paid membership. Existing booking credits still apply to cash and enquiries. Paid plans are one-time, valid for six calendar months. No automatic renewal.</p>
+          <p className="text-sm text-slate-400 mb-5">Normal service booking and payment are available without a paid membership. {paymentConfig.booking_credits_required===true?'Preview booking credits apply to cash and enquiries.':paymentConfig.booking_credits_required===false?'No booking credits are needed for standard service requests.':''} Paid plans are one-time, valid for six calendar months. No automatic renewal.</p>
           {membershipError?<p role="alert">Membership information unavailable. <button onClick={fetchSubscription} className="underline">Retry</button></p>:!membership?<p role="status">Loading membership options…</p>:<>
             {membership.active&&<div className="bg-emerald-900/20 border border-emerald-600 p-4 rounded-xl mb-5" data-testid="active-membership">
               <h3 className="font-bold capitalize">{membership.active.plan_type} test membership</h3>

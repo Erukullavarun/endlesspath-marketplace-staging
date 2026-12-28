@@ -17,7 +17,9 @@ export const disabledCashfree={mode:'disabled',booking:false,subscription:false}
 export async function getCashfreeConfig(){
   try{
     const config=(await axios.get(`${API}/cashfree/config`)).data;
-    if(!['sandbox','production'].includes(config?.mode)||config.mode==='production'&&config.public_origin!==window.location.origin)return disabledCashfree;
+    if(!['sandbox','production'].includes(config?.mode)||config.mode==='production'&&config.public_origin!==window.location.origin){
+      return typeof config?.booking_credits_required==='boolean'?{...disabledCashfree,booking_credits_required:config.booking_credits_required}:disabledCashfree;
+    }
     return {...config,booking:config.booking===true,subscription:config.mode==='sandbox'&&config.subscription===true};
   }catch{return disabledCashfree;}
 }

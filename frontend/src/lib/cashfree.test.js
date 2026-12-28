@@ -97,3 +97,7 @@ test('server quote requires matching mode and valid integer amount',async()=>{
  axios.get.mockResolvedValueOnce({data:{allowed:true,mode:'sandbox',amount_paise:99}});
  expect((await getCashfreeEligibility('fixture','sandbox')).allowed).toBe(false);
 });
+test('cash-only configuration retains explicit no-credit capability even with online checkout disabled',async()=>{
+ axios.get.mockResolvedValueOnce({data:{mode:'disabled',booking:false,subscription:false,booking_credits_required:false}});
+ expect(await getCashfreeConfig()).toEqual({...disabledCashfree,booking_credits_required:false});
+});

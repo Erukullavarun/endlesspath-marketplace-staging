@@ -72,7 +72,7 @@ export const MobileNav = () => {
 };
 
 export const Navbar = () => {
-  const { user, logout, qaLoginOnly } = useAuth();
+  const { user, logout, publicMobileAvailable } = useAuth();
   const isMarket = useMarketRoute();
   const [accountOpen, setAccountOpen] = useState(false);
   const { pathname } = useLocation();
@@ -110,7 +110,7 @@ export const Navbar = () => {
                 <Link to="/services" data-testid="nav-services" className="text-slate-300 hover:text-white transition-colors">Services</Link>
                 <Link to="/about" data-testid="nav-about" className="text-slate-300 hover:text-white transition-colors">About</Link>
                 <Link to="/login" data-testid="nav-login" className="btn-secondary">Login</Link>
-                {!qaLoginOnly&&<Link to="/register" data-testid="nav-register" className="btn-primary">Register</Link>}
+                {publicMobileAvailable&&<Link to="/register" data-testid="nav-register" className="btn-primary">Register</Link>}
               </>
             ) : (
               <>

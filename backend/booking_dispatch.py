@@ -372,8 +372,8 @@ def display_state(b):
     return b.get("dispatch_state")
 
 async def accept_selected(db,booking,pid):
-    # Called only under the matched QA flag, so all concurrent accepts in this
-    # candidate serialize on the same provider lock. No change when flag off.
+    # Production selected-partner acceptance always uses the same transactional
+    # provider lock as matched QA. No nontransactional production fallback.
     async def work(session):
         b=await find_one(db.bookings,{"_id":booking["_id"],"provider_id":pid,"status":"pending"},session)
         if not b or b.get("assignment_version")!=booking.get("assignment_version") or b.get("provider_work_epoch")!=booking.get("provider_work_epoch") or b.get("dispatch_preference")=="matched_partners":
@@ -382,16 +382,34 @@ async def accept_selected(db,booking,pid):
             start=dt(b["scheduled_date"])
             duration=(b.get("assignment_service_snapshot") or {}).get("duration_minutes")
             if type(duration) is not int or not 1<=duration<=1440:
+                if cashfree_live.production_context(): raise ValueError("unknown duration")
                 duration=1440
+            if cashfree_live.production_context() and start<=utcnow(): raise ValueError("past slot")
             end=start+timedelta(minutes=duration)
         except (KeyError,TypeError,ValueError,OverflowError):
             raise HTTPException(409,"Booking slot unknown")
+        if cashfree_live.production_context():
+            # Production cash/enquiry launch accepts only authoritative service
+            # snapshots and eligible customers. Online checkout remains held.
+            scope=booking_assignment.snapshot(b.get("assignment_service_snapshot"))
+            service=await find_one(db.services,{"_id":oid(b["service_id"]),"provider_id":pid},session)
+            if not scope or not service or service.get("is_active") is not True or not booking_assignment.equivalent(service,b):
+                raise HTTPException(409,"Booked service changed; ask support to review")
+            if b.get("payment_mode")=="cash":
+                if b.get("payment_status")!="cash_due" or await payment_linked(db,b,session):
+                    raise HTTPException(409,"Cash booking requires payment review")
+            elif b.get("payment_mode") is not None or b.get("payment_status")!="unpaid" or await payment_linked(db,b,session):
+                raise HTTPException(409,"Booking payment requires review")
+            customer=await find_one(db.users,{"_id":oid(b["customer_id"]),"role":"customer","is_active":True},session,{"_id":1})
+            if not customer or await paused(db,b["customer_id"],session):
+                raise HTTPException(409,"Customer unavailable")
         if await paused(db,pid,session):raise HTTPException(409,"Provider unavailable")
         active=await db.users.update_one({"_id":oid(pid),"role":"provider","is_active":True},{"$inc":{"dispatch_claim_guard":1}},**opts(session))
         if not active.modified_count:raise HTTPException(409,"Provider unavailable")
         await lock_slot(db,pid,start,end,b["_id"],session,matched=False)
         result=await db.bookings.update_one({"_id":b["_id"],"status":"pending","provider_id":pid,
-                       "assignment_version":b.get("assignment_version",{"$exists":False}),"provider_work_epoch":b.get("provider_work_epoch",{"$exists":False})},
+                       "assignment_version":b.get("assignment_version",{"$exists":False}),"provider_work_epoch":b.get("provider_work_epoch",{"$exists":False}),
+                       "payment_mode":b.get("payment_mode"),"payment_status":b.get("payment_status")},
             {"$set":{"status":"accepted","dispatch_slot_start":start.isoformat(),"dispatch_slot_end":end.isoformat()},
              "$push":{"timeline":{"status":"accepted","at":utcnow().isoformat()}}},**opts(session))
         if not result.modified_count:raise HTTPException(409,"Booking changed")

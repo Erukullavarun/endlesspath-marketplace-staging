@@ -68,9 +68,11 @@ test('login page exposes required email and password controls', async () => {
   expect(div.querySelector('[data-testid="login-email-input"]').required).toBe(true);
   expect(div.querySelector('[data-testid="login-password-input"]').required).toBe(true);
 });
-test('registration page includes a minimum password length', async () => {
+test('legacy registration is unavailable when public mobile is closed', async () => {
   await render(<RegisterPage />);
-  expect(div.querySelector('[data-testid="register-password-input"]').minLength).toBe(8);
+  expect(div.textContent).toContain('Account registration is unavailable');
+  expect(div.querySelector('form')).toBeNull();
+  expect(axios.post).not.toHaveBeenCalled();
 });
 
 test('OTP challenge does not save token before verified code', async () => {

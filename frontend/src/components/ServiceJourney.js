@@ -47,12 +47,12 @@ export function CartStep({service,scheduledDate,setScheduledDate,address,setAddr
   <div className="journey-actions journey-action-footer"><Button type="button" data-testid="cart-back-btn" onClick={onBack} className="market-button market-button-outline"><ArrowLeft size={17} aria-hidden="true"/> Back</Button><Button type="button" data-testid="continue-checkout-btn" disabled={!valid} onClick={onContinue} className="market-button market-button-primary">Continue to checkout <ArrowRight size={17} aria-hidden="true"/></Button></div>
  </section>;
 }
-export function CheckoutSummary({service,scheduledDate,address,notes,onEdit,loading=false,user,qaLoginOnly=false}){
+export function CheckoutSummary({service,scheduledDate,address,notes,onEdit,loading=false,user,qaLoginOnly=false,bookingCreditsRequired}){
  const iso=fromIstInput(scheduledDate);
  return <section className="journey-body" data-testid="service-checkout-step">
   <div className="journey-info-card"><div className="journey-checkout-title"><h3>Review your booking</h3><Button type="button" data-testid="edit-cart-btn" disabled={loading} className="market-button market-button-outline" onClick={onEdit}>Edit cart</Button></div>
    <dl className="journey-summary"><div><dt>Service</dt><dd>{service.title}</dd></div><div><dt>Listed provider</dt><dd>{service.provider_name||'Not listed'}</dd></div><div><dt>Requested slot</dt><dd data-testid="checkout-slot">{iso?scheduleLabel(iso):'Not selected'}</dd></div><div><dt>Service address</dt><dd data-testid="checkout-address">{address.trim()?address:'Not provided'}</dd></div>{notes.trim()&&<div><dt>Notes</dt><dd>{notes}</dd></div>}<div className="journey-summary-total"><dt>Listed service total</dt><dd>{formatServicePrice(service.price)}</dd></div></dl>
   </div>
-  <p data-testid="checkout-credit-disclosure" className="journey-subtle">Standard enquiries and cash requests may use one booking credit; online payment is a separate checkout. The server checks eligibility.{Number.isSafeInteger(user?.credits)&&user.credits>=0?` Available booking credits: ${user.credits}.`:''}{qaLoginOnly?' QA accounts normally start with five request credits.':''}</p>
+  <p data-testid="checkout-credit-disclosure" className="journey-subtle">{bookingCreditsRequired===true||(bookingCreditsRequired!==false&&qaLoginOnly)?<>Preview enquiries and cash requests may use one booking credit; online payment is separate.{Number.isSafeInteger(user?.credits)&&user.credits>=0?` Available booking credits: ${user.credits}.`:''}{qaLoginOnly?' QA accounts normally start with five request credits.':''}</>:bookingCreditsRequired===false?'No booking credit or subscription is required. The listed service price remains payable.':'The server checks booking eligibility. The listed service price remains payable.'}</p>
  </section>;
 }

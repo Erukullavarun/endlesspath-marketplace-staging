@@ -20,6 +20,7 @@ import provider_access
 import booking_tracking
 import service_categories
 import commission
+import production_db_readiness
 from cashfree_checkout import CheckoutRequest, create_checkout, confirm_checkout
 import re
 import secrets
@@ -35,15 +36,25 @@ from models import (
     SubscriptionCreate, SubscriptionResponse, PaymentCreate, PaymentResponse, PaymentStatus, PaymentVerify
 )
 ROOT_DIR = Path(__file__).parent
-load_dotenv(ROOT_DIR / ".env")
+if os.getenv("ENDLESS_PATH_DEPLOYMENT") != "production":
+    load_dotenv(ROOT_DIR / ".env")
+if os.getenv("ENDLESS_PATH_DEPLOYMENT") == "production" and (ROOT_DIR / ".env").exists():
+    raise RuntimeError("Production requires managed environment configuration; .env file not allowed")
 
 from auth import (
     get_password_hash, verify_password, create_access_token, decode_token, 
     get_current_user as get_token_claims
 )
 
+production_preflight = production_db_readiness.configure(os.environ)
 mongo_url = os.environ['MONGO_URL']
-client = AsyncIOMotorClient(mongo_url)
+if production_preflight is not None:
+    try:
+        client = AsyncIOMotorClient(mongo_url,serverSelectionTimeoutMS=5000,connectTimeoutMS=5000)
+    except Exception:
+        raise production_db_readiness.ReadinessError('PRODUCTION_ATLAS_CLIENT_INITIALIZATION_FAILED') from None
+else:
+    client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
 
 razorpay_key_id = os.environ.get("RAZORPAY_KEY_ID")
@@ -60,6 +71,8 @@ async def get_current_user(claims: dict = Depends(get_token_claims)):
         raise HTTPException(status_code=401, detail="Account unavailable")
     if "phone_pilot_binding" in claims and not await phone_pilot.valid_session(db,user,claims["phone_pilot_binding"]):
         raise HTTPException(status_code=401, detail="Sign-in method unavailable. Sign in again.")
+    if "public_mobile_binding" in claims and not await public_mobile_signup.valid_session(db,user,claims["public_mobile_binding"]):
+        raise HTTPException(status_code=401, detail="Sign-in method unavailable. Sign in again.")
     if otp_login.required_for(user) and claims.get("otp_verified") is not True:
         raise HTTPException(status_code=401, detail="Verification required. Sign in again.")
     return {"sub": str(user["_id"]), "role": user["role"], "email": user["email"]}
@@ -71,57 +84,12 @@ api_router = APIRouter(prefix="/api")
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-@api_router.post("/auth/register", response_model=UserResponse)
-async def register(user_data: UserRegister):
-    email = str(user_data.email).strip().lower()
-    if len(user_data.password.encode("utf-8")) > 72:
-        raise HTTPException(status_code=422, detail="Password is too long")
-    existing_user = await db.users.find_one({"email": email})
-    if existing_user:
-        raise HTTPException(status_code=400, detail="Email already registered")
-    
-    user_dict = {
-        "email": email,
-        "password": get_password_hash(user_data.password),
-        "full_name": user_data.full_name,
-        "phone": user_data.phone,
-        "role": user_data.role,
-        "credits": 5,
-        "is_active": True,
-        "created_at": datetime.now(timezone.utc).isoformat()
-    }
-    
-    try:
-        result = await db.users.insert_one(user_dict)
-    except DuplicateKeyError:
-        raise HTTPException(status_code=400, detail="Email already registered")
-    user_id = str(result.inserted_id)
-    
-    if user_data.role == UserRole.PROVIDER:
-        provider_profile = {
-            "user_id": user_id,
-            "service_category": user_data.service_category or "General",
-            "experience_years": user_data.experience_years or 0,
-            "description": user_data.description or "",
-            "status": ProviderStatus.PENDING,
-            "rating": 0.0,
-            "total_earnings": 0.0,
-            "completed_jobs": 0,
-            "created_at": datetime.now(timezone.utc).isoformat()
-        }
-        await db.provider_profiles.insert_one(provider_profile)
-    
-    return UserResponse(
-        id=user_id,
-        email=user_dict["email"],
-        full_name=user_dict["full_name"],
-        phone=user_dict["phone"],
-        role=user_dict["role"],
-        credits=user_dict["credits"],
-        is_active=user_dict["is_active"],
-        provider_status=ProviderStatus.PENDING if user_data.role == UserRole.PROVIDER else None,
-        created_at=user_dict["created_at"]
-    )
+@api_router.post("/auth/register")
+async def register():
+    # Retired unverified password registration; private staging middleware
+    # also denies this endpoint. Customer activation must follow an approved
+    # verified mobile proof; provider onboarding remains staff-reviewed.
+    raise HTTPException(status_code=403, detail="Registration requires approved verified mobile signup")
 
 @api_router.post("/auth/login")
 async def login(credentials: UserLogin, request: Request):
@@ -141,7 +109,7 @@ async def login(credentials: UserLogin, request: Request):
         raise HTTPException(status_code=403, detail="Account is inactive")
     
     if otp_login.required_for(user):
-        if login_only:raise HTTPException(403,"SMS verification is not enabled for this QA login. Contact the test administrator.")
+        if login_only or os.getenv("ENDLESS_PATH_DEPLOYMENT")=="production":raise HTTPException(403,"Verified sign-in unavailable; contact the administrator.")
         return await otp_login.begin(db,user)
     return await login_session(user, otp_verified=False)
 
@@ -195,7 +163,7 @@ async def verify_login_otp(request: otp_login.VerifyLoginOTP):
     await db.users.update_one({"_id":user["_id"]},{"$set":{channel+"_verified":True}})
     return await login_session(user, otp_verified=True)
 
-async def login_session(user, otp_verified, phone_pilot_binding=None):
+async def login_session(user, otp_verified, phone_pilot_binding=None, public_mobile_binding=None):
     provider_status = None
     if user["role"] == UserRole.PROVIDER:
         provider = await db.provider_profiles.find_one({"user_id": str(user["_id"])})
@@ -209,6 +177,8 @@ async def login_session(user, otp_verified, phone_pilot_binding=None):
     }
     if phone_pilot_binding is not None:
         token_data["phone_pilot_binding"]=phone_pilot_binding
+    if public_mobile_binding is not None:
+        token_data["public_mobile_binding"]=public_mobile_binding
     access_token = create_access_token(data=token_data)
     
     return {
@@ -455,6 +425,8 @@ async def create_booking(
     if booking_data.payment_method=="cash" and booking_data.allow_partner_reassignment:
         raise HTTPException(422, "Cash booking keeps the selected partner; reassignment consent is for unpaid enquiries only")
     assignment_scope = booking_assignment.snapshot(service)
+    if cashfree_live.production_context() and (assignment_scope is None or service.get("is_active") is not True):
+        raise HTTPException(409, "Service details are incomplete or unavailable")
     if booking_data.allow_partner_reassignment and assignment_scope is None:
         raise HTTPException(409, "Service details are incomplete; choose a different service before allowing reassignment")
     cash_fields = {}
@@ -467,7 +439,7 @@ async def create_booking(
     })
     await provider_access.require_active_approved(db,service["provider_id"],customer_context=True)
     # Until official store billing is implemented, preview subscriptions never grant production entitlement.
-    charged_credit = cashfree_live.production_context() or not bool(has_active_subscription)
+    charged_credit = not cashfree_live.production_context() and not bool(has_active_subscription)
     if charged_credit:
         updated = await db.users.update_one({"_id": user_id, "credits": {"$gte": 1}}, {"$inc": {"credits": -1}})
         if not updated.modified_count:
@@ -580,7 +552,7 @@ async def update_booking_status(
         raise HTTPException(409,"Paid booking requires support-managed refund review before cancellation. No refund has been issued.")
     if role == UserRole.PROVIDER and requested == BookingStatus.ACCEPTED:
         await booking_assignment.recheck_assigned_acceptance(db, booking)
-        if booking_dispatch.enabled():
+        if booking_dispatch.enabled() or cashfree_live.production_context():
             return await booking_dispatch.accept_selected(db, booking, current_user["sub"])
     update_data = {"status": requested}
     if booking.get("payment_mode") == "cash" and requested in ("cancelled", "rejected"):
@@ -633,6 +605,9 @@ async def share_location(booking_id: str, data: ProviderLocationUpdate, user: di
     if user["role"] != "provider":
         raise HTTPException(403, "Assigned provider access required")
     await provider_access.require_active_approved(db,user["sub"])
+    # Until real-device consent and location verification, keep production location closed.
+    if cashfree_live.production_context():
+        raise HTTPException(403, "Location sharing is not enabled for production")
     # Approximate position only, shared manually for this active booking.
     if not math.isfinite(data.latitude) or not math.isfinite(data.longitude):
         raise HTTPException(422, "Invalid coordinates")
@@ -952,7 +927,8 @@ async def cashfree_config():
             await cashfree_live.assert_live_database(db,config)
         except HTTPException: mode="disabled"
     elif mode=="sandbox" and not cashfree_sandbox.configured(): mode="disabled"
-    response={"mode":mode,"booking":mode=="sandbox" or (mode=="production" and cashfree_live.new_checkouts_enabled()),"subscription":mode=="sandbox" and membership.sandbox_enabled()}
+    response={"mode":mode,"booking":mode=="sandbox" or (mode=="production" and cashfree_live.new_checkouts_enabled()),"subscription":mode=="sandbox" and membership.sandbox_enabled(),
+              "booking_credits_required":not cashfree_live.production_context()}
     if mode=="production":
         response.update({"terms_url":config.terms_url,"refund_policy_url":config.refund_policy_url,"policy_version":config.policy_version,"public_origin":config.public_origin})
     return response
@@ -1061,6 +1037,10 @@ api_router.include_router(loyalty_rewards.create_router(lambda: db, get_current_
 import coupon_quotes
 coupon_quotes.install(api_router,lambda:db,get_current_user,document_id)
 booking_dispatch.install(api_router,lambda:db,get_current_user)
+import public_mobile_signup
+api_router.include_router(public_mobile_signup.create_router(lambda: db, login_session))
+import push_integration
+push_integration.install(api_router, get_current_user)
 app.include_router(api_router)
 
 app.add_middleware(
@@ -1073,6 +1053,11 @@ app.add_middleware(
 
 @app.on_event("startup")
 async def startup_event():
+    if production_preflight is not None:
+        await production_db_readiness.verify(db,production_preflight)
+        app.state.production_preflight_ready=True
+        logger.info('Production database preflight complete; public application remains closed')
+        return
     import phone_binding_diagnostics
     await phone_binding_diagnostics.run_on_startup(db)
     if getattr(app.state,"staging_login_only",False):
@@ -1210,6 +1195,9 @@ if os.getenv("STAGING_MODE") == "1":
     # This private staging deployment uses direct existing-account login.
     # All other environments retain their existing route access behavior.
     install_staging_gate(app, login_only=True, authorize=authorize_staging_token, direct_pilot_enabled=phone_pilot.direct_activation)
+
+if production_preflight is not None:
+    production_db_readiness.install_health_only(app,production_preflight,lambda:db)
 
 frontend_build = os.getenv("FRONTEND_BUILD_DIR")
 if frontend_build:

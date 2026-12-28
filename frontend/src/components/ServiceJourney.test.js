@@ -33,3 +33,9 @@ test('checkout summary retains exact requested IST, address, notes, and only her
 test('booking progress is accessible and does not provide step buttons to bypass validation',async()=>{
  await render(<BookingProgress step="cart"/>);expect(host.querySelector('[aria-current=step]').textContent).toContain('Cart');expect(host.querySelector('button')).toBeNull();
 });
+test('cash launch has no credit paywall or balance but service price remains payable',async()=>{
+ await render(<CheckoutSummary service={service} scheduledDate="2035-01-05T10:30" address="Fictional address" notes="" user={{credits:0}} bookingCreditsRequired={false} onEdit={jest.fn()}/>);
+ expect(t('checkout-credit-disclosure').textContent).toContain('No booking credit or subscription is required');
+ expect(t('checkout-credit-disclosure').textContent).not.toContain('Available booking credits');
+ expect(host.textContent).toContain('₹599');
+});

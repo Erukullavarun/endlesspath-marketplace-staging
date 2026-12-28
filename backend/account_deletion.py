@@ -107,7 +107,36 @@ async def consume_reverification_attempt(db, account_id):
         retry = max(1, (bucket + 1) * REAUTH_WINDOW_SECONDS - int(time.time()))
         raise HTTPException(429, "Too many identity verification attempts. Try again later.", headers={"Retry-After": str(retry)})
 
+async def record_request(db, account_id, role):
+    stamp = now()
+    try:
+        await db.account_deletion_requests.update_one({"_id": account_id}, {"$setOnInsert": {"status": PENDING, "requested_at": stamp, "role": role}}, upsert=True)
+    except DuplicateKeyError:
+        # Existing request (simultaneous duplicate) is idempotent.
+        pass
+    await db.account_deletion_requests.update_one({"_id": account_id, "status": "withdrawn"}, {"$set": {"status": PENDING, "requested_at": stamp}, "$unset": {"withdrawn_at": ""}})
+    # Request is already durable. Remove location while preserving all financial/history records.
+    # If cleanup fails, reads/updates remain fenced until a withdrawal retry can clean it.
+    try:
+        from booking_tracking import revoke_account
+        await revoke_account(db, account_id)
+    except Exception:
+        # No coordinates or identifiers in logs; request remains recorded.
+        pass
+
+async def withdraw_request(db, account_id):
+    # Do not let a failed cleanup revive a stale location on withdrawal.
+    if await pending(db,account_id):
+        from booking_tracking import revoke_account
+        try:
+            await revoke_account(db,account_id)
+        except Exception:
+            raise HTTPException(503,"Cannot safely restore location permissions yet. Please retry.")
+    await db.account_deletion_requests.update_one({"_id": account_id, "status": PENDING}, {"$set": {"status": "withdrawn", "withdrawn_at": now()}})
+
 def install(router, db_getter, auth, verify_password, document_id):
+    import deletion_otp
+    deletion_otp.install(router,db_getter,auth,document_id,record_request,withdraw_request,status_view,pending)
     def no_cache(response):
         response.headers["Cache-Control"] = "no-store"
 
@@ -118,6 +147,8 @@ def install(router, db_getter, auth, verify_password, document_id):
 
     async def reverify(db, user, password):
         account_id = self_service(user)
+        if await deletion_otp.phone_only(db,user,document_id):
+            raise HTTPException(403,"Use fresh SMS verification for this request.")
         await consume_reverification_attempt(db, account_id)
         row = await db.users.find_one({"_id": document_id(account_id)}, {"password": 1, "is_active": 1})
         # Length is checked in bytes because bcrypt uses a bounded byte input.
@@ -128,28 +159,17 @@ def install(router, db_getter, auth, verify_password, document_id):
     @router.get("/auth/account-deletion")
     async def deletion_status(response: Response, user: dict = Depends(auth)):
         no_cache(response)
-        return await status_view(db_getter(), self_service(user))
+        db=db_getter()
+        result=await status_view(db,self_service(user))
+        result.update(await deletion_otp.capabilities(db,user,document_id))
+        return result
 
     @router.post("/auth/account-deletion", status_code=202)
     async def request_deletion(data: ShowIntent, response: Response, user: dict = Depends(auth)):
         no_cache(response)
         db = db_getter()
         account_id = await reverify(db, user, data.password)
-        stamp = now()
-        try:
-            await db.account_deletion_requests.update_one({"_id": account_id}, {"$setOnInsert": {"status": PENDING, "requested_at": stamp, "role": user["role"]}}, upsert=True)
-        except DuplicateKeyError:
-            # Existing request (simultaneous duplicate) is idempotent.
-            pass
-        await db.account_deletion_requests.update_one({"_id": account_id, "status": "withdrawn"}, {"$set": {"status": PENDING, "requested_at": stamp}, "$unset": {"withdrawn_at": ""}})
-        # Request is already durable. Remove location while preserving all financial/history records.
-        # If cleanup fails, reads/updates remain fenced until a withdrawal retry can clean it.
-        try:
-            from booking_tracking import revoke_account
-            await revoke_account(db, account_id)
-        except Exception:
-            # No coordinates or identifiers in logs; request remains recorded.
-            pass
+        await record_request(db, account_id, user["role"])
         return await status_view(db, account_id)
 
     @router.post("/auth/account-deletion/withdraw")
@@ -157,14 +177,7 @@ def install(router, db_getter, auth, verify_password, document_id):
         no_cache(response)
         db = db_getter()
         account_id = await reverify(db, user, data.password)
-        # Do not let a failed cleanup revive a stale location on withdrawal.
-        if await pending(db,account_id):
-            from booking_tracking import revoke_account
-            try:
-                await revoke_account(db,account_id)
-            except Exception:
-                raise HTTPException(503,"Cannot safely restore location permissions yet. Please retry.")
-        await db.account_deletion_requests.update_one({"_id": account_id, "status": PENDING}, {"$set": {"status": "withdrawn", "withdrawn_at": now()}})
+        await withdraw_request(db, account_id)
         return await status_view(db, account_id)
 
     @router.get("/admin/account-deletion/requests")

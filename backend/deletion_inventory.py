@@ -11,7 +11,8 @@ KNOWN_COLLECTIONS={
     "subscriptions","payments","cashfree_orders","cashfree_live_orders",
     "account_deletion_requests","account_deletion_reauth_limits","otp_challenges",
     "otp_limits","booking_tracking_points","booking_job_pins","notification_reads",
-    "payment_release_metadata","loyalty_reward_ledgers","coupon_quotes","coupon_redemptions","staging_login_limits","service_reminder_preferences"
+    "payment_release_metadata","production_namespace_marker","public_mobile_signup_release","public_mobile_signup_challenges","public_mobile_signup_limits","public_mobile_signup_phone_blocks","loyalty_reward_ledgers","coupon_quotes","coupon_redemptions","staging_login_limits","service_reminder_preferences",
+    "push_devices","push_revoked_sessions","push_outbox","push_rate_limits","native_push_codes","native_push_grants"
 }
 
 def equivalents(ident):
@@ -55,7 +56,14 @@ async def inventory(db, account_id, role):
         "loyalty_reward_ledger":("loyalty_reward_ledgers",scope("_id")),
         "deletion_reauth_limits":("account_deletion_reauth_limits",{"_id":{"$regex":"^"+re.escape(account_id)+":"}}),
         "otp_challenges":("otp_challenges",scope("_id")),
+        "public_mobile_challenges":("public_mobile_signup_challenges",scope("account_id")),
         "notification_acknowledgements":("notification_reads",scope("user_id")),
+        "push_device_registrations":("push_devices",scope("user_id")),
+        "push_revoked_session_records":("push_revoked_sessions",scope("user_id")),
+        "push_outbox_records":("push_outbox",scope("user_id")),
+        "push_registration_rate_limits":("push_rate_limits",scope("user_id")),
+        "native_push_handoff_codes":("native_push_codes",scope("user_id")),
+        "native_push_grants":("native_push_grants",scope("user_id")),
         "repeat_service_reminder_preferences":("service_reminder_preferences",scope("user_id")),
         "temporary_tracking_points":("booking_tracking_points",temporary_scope),
         "temporary_job_pins":("booking_job_pins",temporary_scope),

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { Link } from 'react-router-dom';
 import { useAuth, API, apiErrorMessage } from '../context/AuthContext';
+import DeletionOtpForm from '../components/DeletionOtpForm';
 
 const descriptions = {
   active_booking: 'Open booking(s) still need resolution.',
@@ -89,12 +90,12 @@ export function AccountDeletionPage() {
             {requested ? <><strong className="text-amber-300">Request recorded (not deleted)</strong><p className="text-slate-300 text-sm mt-2">Your account remains available for existing obligations. New commitments are paused while the request is pending. For providers, your public listings are hidden during the request. You can withdraw the request below.</p></> : state.status === 'withdrawn' ? <><strong>Request withdrawn</strong><p className="text-slate-300 text-sm mt-2">Your account has not been deleted. You may submit a new request.</p></> : <strong>No request recorded</strong>}
           </div>
           <Blockers known={state.known_blockers}/>
-          <form onSubmit={send} className="space-y-4">
+          {state.verification_method==='sms' ? (state.otp_available===true ? <DeletionOtpForm key={`${identity}:${requested}`} phone={user.phone} requested={requested} risk={state.risk} onResult={data=>{if(activeIdentity.current===identity)setPacket({identity,data});}}/> : <p role="alert">SMS re-verification is currently unavailable. Please use the privacy information for support. No deletion has been performed.</p>) : <form onSubmit={send} className="space-y-4">
             <label htmlFor="deletion-password" className="block text-sm">Confirm your current password</label>
             <input type="password" autoComplete="current-password" id="deletion-password" data-testid="deletion-password" className="w-full bg-slate-950 rounded-lg border border-slate-700 p-3" required maxLength={72} value={password} onChange={e=>setPassword(e.target.value)}/>
             <label className="flex items-start gap-2 text-sm text-slate-300"><input type="checkbox" required checked={confirmed} onChange={e=>setConfirmed(e.target.checked)} data-testid="deletion-confirm" className="mt-1"/><span>{requested ? 'I want to withdraw this pending request. My account is not deleted.' : 'I want to request account deletion. I understand this is a request for review, not immediate deletion, and new commitments will be paused.'}</span></label>
             <button type="submit" disabled={!confirmed || !password || saving} data-testid="deletion-submit" className="btn-secondary w-full disabled:opacity-50">{saving ? 'Sending...' : requested ? 'Withdraw deletion request' : 'Submit deletion request'}</button>
-          </form>
+          </form>}
         </>}
       </>}
     </div>

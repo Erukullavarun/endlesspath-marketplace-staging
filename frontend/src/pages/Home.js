@@ -26,7 +26,7 @@ const steps = [
 
 export const HomePage = () => {
   const navigate = useNavigate();
-  const {user,loading:authLoading,qaLoginOnly}=useAuth();
+  const {user,loading:authLoading,publicMobileAvailable}=useAuth();
   const userId=user?.id;
   const [categories, setCategories] = useState([]);
   const [search, setSearch] = useState('');
@@ -60,7 +60,7 @@ export const HomePage = () => {
             </form>
             <div className="market-hero-links">
               <Link to="/services" data-testid="hero-browse-services-btn" className="market-text-link">Browse all services <ArrowRight size={16} /></Link>
-              {!qaLoginOnly&&<Link to="/register" data-testid="hero-become-provider-btn" className="market-text-link">Become a provider <ArrowRight size={16} /></Link>}
+              
             </div>
           </div>
           <div className="market-hero-art market-hero-clean" aria-hidden="true">
@@ -88,7 +88,7 @@ export const HomePage = () => {
           <p className="market-eyebrow">How it works</p><h2 id="steps-heading">From search to service</h2>
           <div className="market-steps-grid">{steps.map(({Icon,title,description},idx) => <div className="market-step" key={title}><div className="market-step-icon"><Icon size={21} strokeWidth={1.7} aria-hidden="true" /></div><div><p className="market-step-number">Step {idx+1}</p><h3>{title}</h3><p>{description}</p></div></div>)}</div>
         </section>
-        <section className="market-cta"><div><h2>Ready to get started?</h2><p>Find a service and manage each booking in your account.</p></div><div className="market-cta-links">{!qaLoginOnly&&<Link to="/register" data-testid="cta-register-btn" className="market-button market-button-primary">Create account</Link>}<Link to="/services" data-testid="cta-services-btn" className="market-button market-button-outline">Explore services</Link></div></section>
+        <section className="market-cta"><div><h2>Ready to get started?</h2><p>Find a service and manage each booking in your account.</p></div><div className="market-cta-links">{publicMobileAvailable&&<Link to="/register" data-testid="cta-register-btn" className="market-button market-button-primary">Create account</Link>}<Link to="/services" data-testid="cta-services-btn" className="market-button market-button-outline">Explore services</Link></div></section>
       </div>
     </main>
   );

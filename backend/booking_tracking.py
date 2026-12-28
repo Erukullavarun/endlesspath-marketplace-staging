@@ -5,6 +5,7 @@ from datetime import datetime, timezone, timedelta
 import math
 import os
 import provider_access
+import cashfree_live
 import secrets
 from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -208,6 +209,8 @@ async def tracking_view(db,booking,role):
     Re-read status to reduce serving a stale snapshot after completion/revocation.
     """
     if role not in ('customer','provider'):return {}
+    if cashfree_live.production_context():
+        return {"location_sharing_blocked":True,"foreground_tracking_allowed":False,"provider_location":None,"customer_job_pin":None,"provider_live_location":None}
     now=now_utc();view={};owner_key='customer_id' if role=='customer' else 'provider_id'
     owned={'_id':booking['_id'],owner_key:booking[owner_key]}
     current=await db.bookings.find_one(owned)
